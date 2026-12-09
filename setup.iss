@@ -1,0 +1,35 @@
+[Setup]
+AppId=XSIBN.TendiesStudio
+AppName=Tendies Studio
+AppVersion=7.7
+AppPublisher=XSIBN
+VersionInfoVersion=7.7.0.0
+VersionInfoCompany=XSIBN
+SetupIconFile=icon.ico
+UninstallDisplayIcon={app}\icon.ico
+DefaultDirName={localappdata}\Programs\Tendies Studio
+DefaultGroupName=Tendies Studio
+PrivilegesRequired=lowest
+OutputDir=installer
+OutputBaseFilename=Tendies-Studio-Setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+[Files]
+Source: "dist\Tendies-Studio\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+[Tasks]
+Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+[Icons]
+Name: "{group}\Tendies Studio"; Filename: "{app}\Tendies-Studio.exe"; IconFilename: "{app}\icon.ico"; IconIndex: 0
+Name: "{autodesktop}\Tendies Studio"; Filename: "{app}\Tendies-Studio.exe"; IconFilename: "{app}\icon.ico"; IconIndex: 0; Tasks: desktopicon
+[InstallDelete]
+Type: files; Name: "{app}\XSIBN-Tendies-Studio.exe"
+Type: files; Name: "{autodesktop}\XSIBN Tendies Studio.lnk"
+Type: files; Name: "{group}\XSIBN Tendies Studio.lnk"
+[Run]
+Filename: "{app}\Tendies-Studio.exe"; Description: "{cm:LaunchProgram,Tendies Studio}"; Flags: nowait postinstall skipifsilent

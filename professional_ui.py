@@ -1,0 +1,110 @@
+from localization import tr
+from PyQt6.QtWidgets import *
+from PyQt6.QtGui import QPixmap,QIcon,QKeySequence
+from PyQt6.QtCore import Qt
+import copy,json,base64,sys
+from pathlib import Path
+import professional as P
+import engine as E
+from graph_ui import GraphDialog
+
+def tools(w):
+    m=w.menuBar().addMenu('Studio Pro')
+    for name,fn in [(tr('Экспорт композиции MP4'),lambda:mp4(w)),(tr('Эксп. покадровый .tendies'),lambda:sequence(w)),(tr('Режим состояний iOS'),lambda:state_mode(w)),(tr('Проверка совместимости'),lambda:QMessageBox.information(w,tr('Совместимость'),'\n'.join(P.compatibility(w.p)) or tr('Нет известных ограничений. Проверка на iPhone необходима.'))),(tr('Графики отдельных свойств'),lambda:curves(w)),(tr('Ключ эффекта'),lambda:effect(w)),(tr('Камера / глубина'),lambda:camera(w)),(tr('Ресурсы'),lambda:w.asset_dock.show()),(tr('История'),lambda:history(w)),(tr('Пресеты'),lambda:presets(w)),(tr('AI: удалить фон'),lambda:ai(w)),(tr('Горячие клавиши'),lambda:shortcuts(w)),(tr('Об обновлениях'),lambda:QMessageBox.information(w,tr('Обновления'),tr('6.5 Native iOS. Автоматический сервер обновлений пока не настроен.')))]:m.addAction(name,fn)
+def state_mode(w):
+    if w.view_only or w.busy:return
+    choices=[tr('Lock → Home: синхронизировать состояния (рекомендуется)'),tr('Независимые пять состояний (экспертный режим)')]
+    choice,ok=QInputDialog.getItem(w,tr('Режим состояний iOS'),tr('При редактировании и экспорте:'),choices,int(w.p.get('manual_ios_states',False)),False)
+    if ok:
+        if w.p.get('manual_ios_states') and choice==choices[0] and QMessageBox.question(w,tr('Синхронизация'),tr('Независимые дополнительные состояния будут заменены на Lock/Home. Продолжить?'))!=QMessageBox.StandardButton.Yes:return
+        w.checkpoint();w.p['manual_ios_states']=choice==choices[1];w.reset_transition();w.refresh()
+
+def savepath(w,ext):
+    return QFileDialog.getSaveFileName(w,tr('Экспорт'),w.p['name']+ext,tr('Файл (*')+ext+')')[0]
+def mp4(w):
+    if w.busy:return
+    ff=w.ffmpeg_path()
+    if not ff:return w.error(tr('FFmpeg не найден'))
+    d=QDialog(w);d.setWindowTitle(tr('Экспорт композиции'));f=QFormLayout(d);fps=QSpinBox();fps.setRange(12,60);fps.setValue(30);half=QCheckBox(tr('Половина разрешения'));gpu=QCheckBox(tr('NVIDIA NVENC (с резервом CPU)'));gpu.setChecked(True);blur=QSpinBox();blur.setRange(1,8);blur.setValue(1);f.addRow('FPS',fps);f.addRow(half);f.addRow(gpu);f.addRow(tr('Motion blur: число сэмплов'),blur);buttons(d,f)
+    if not d.exec():return
+    path=savepath(w,'.mp4')
+    if path:
+        w.sync();p=copy.deepcopy(w.p);a,b=w.a.currentText(),w.b.currentText();opts=(fps.value(),half.isChecked(),blur.value(),gpu.isChecked())
+        def work():P.export_mp4(p,path,ff,a,b,*opts);return path
+        w.job('clip',work)
+def buttons(d,f):
+    b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);b.accepted.connect(d.accept);b.rejected.connect(d.reject);f.addRow(b)
+def sequence(w):
+    if w.busy:return
+    if QMessageBox.question(w,tr('Эксперимент'),tr('До 48 кадров, сведённая композиция, без глубины. Совместимость с iPhone не подтверждена. Продолжить?'))!=QMessageBox.StandardButton.Yes:return
+    path=savepath(w,'.tendies')
+    if path:
+        p=copy.deepcopy(w.p);a,b=w.a.currentText(),w.b.currentText()
+        def work():q=P.frame_project(p,a,b);q["manual_ios_states"]= (a,b)!=("Lock","Home") or p.get("manual_ios_states",False);E.export_v2(q,path,True);return path
+        w.job('export',work)
+def curves(w):
+    l=w.layer()
+    if not l or w.view_only:return
+    k,ok=QInputDialog.getItem(w,tr('График'),tr('Свойство'),P.PROPS,0,False)
+    if not ok:return
+    d=GraphDialog(w,dict(l,bezier=l.get('curves',{}).get(k,l.get('bezier',[.42,0,.58,1]))))
+    if d.exec():w.checkpoint();l.setdefault('curves',{})[k]=list(d.curve.points);w.refresh()
+def effect(w):
+    l=w.layer()
+    if not l or w.view_only:return
+    k,ok=QInputDialog.getItem(w,tr('Ключ эффекта'),tr('Эффект'),list(P.DEFAULTS),0,False)
+    if not ok:return
+    v,ok=QInputDialog.getDouble(w,tr('Ключ эффекта'),f'{k} @ {w.t*w.p["duration"]:.2f}s',P.effects_at(l,w.t).get(k,P.DEFAULTS[k]),0,3 if k in ('brightness','contrast','saturation') else 80,2)
+    if ok:w.checkpoint();l.setdefault('effect_keys',{}).setdefault(k,{})[str(w.t)]=v;w.refresh()
+def camera(w):
+    if w.view_only:return
+    d=QDialog(w);d.setWindowTitle(tr('Камера / псевдо-3D'));f=QFormLayout(d);vs={};l=w.layer()
+    for k,label,lo,hi in [('x',tr('Сдвиг X'),-5000,5000),('y',tr('Сдвиг Y'),-5000,5000),('zoom',tr('Приближение (дельта)'),-.9,5),('depth',tr('Глубина выбранного слоя'),-.9,5)]:
+        v=QDoubleSpinBox();v.setRange(lo,hi);v.setDecimals(2);v.setValue(l.get('depth',0) if k=='depth' and l else w.p.get('camera',{}).get(k,0));f.addRow(label,v);vs[k]=v
+    buttons(d,f)
+    if d.exec():
+        w.checkpoint();w.p['camera']={k:vs[k].value() for k in ('x','y','zoom')}
+        if l:l['depth']=vs['depth'].value()
+        w.refresh()
+def resources(w):
+    d=QDialog(w);d.setWindowTitle(tr('Ресурсы проекта'));d.resize(520,440);f=QVBoxLayout(d);lst=QListWidget();f.addWidget(lst)
+    for l in w.p['layers']:
+        pix=QPixmap();pix.loadFromData(base64.b64decode(l['image']));item=QListWidgetItem(QIcon(pix),f'{l["name"]} · {len(l.get("frames",[]))} frames · {pix.width()} × {pix.height()}');lst.addItem(item)
+    b=QPushButton(tr('Выбрать слой'));f.addWidget(b);b.clicked.connect(lambda:(w.layers.setCurrentRow(lst.currentRow()),d.accept()) if lst.currentRow()>=0 else None);d.exec()
+def history(w):
+    if w.view_only:return
+    d=QDialog(w);d.setWindowTitle(tr('История проекта'));f=QVBoxLayout(d);lst=QListWidget();f.addWidget(lst)
+    for i,p in enumerate(w.history):
+        pix=QPixmap();pix.loadFromData(base64.b64decode(p['layers'][-1]['image'])) if p['layers'] else None;lst.addItem(QListWidgetItem(QIcon(pix),f'{i+1}: {p["name"]} · {len(p["layers"])}'+tr(' слоёв')))
+    b=QPushButton(tr('Восстановить выбранное'));f.addWidget(b);b.clicked.connect(d.accept)
+    if d.exec() and lst.currentRow()>=0:p=copy.deepcopy(w.history[lst.currentRow()]);w.checkpoint();w.restore(p)
+def presets(w):
+    l=w.layer()
+    if not l or w.view_only:return
+    path=Path.home()/'.xsibn-presets.json'
+    try:db=json.loads(path.read_text())
+    except (OSError,ValueError):db={}
+    k,ok=QInputDialog.getItem(w,tr('Пресеты'),tr('Действие'),[tr('Сохранить текущий')]+list(db),0,False)
+    if not ok:return
+    if k==tr('Сохранить текущий'):
+        name,ok=QInputDialog.getText(w,tr('Пресет'),tr('Имя'))
+        if ok and name:db[name]={k:copy.deepcopy(l[k]) for k in ('poses','keys','ease','curves','bezier','effects','effect_keys') if k in l};path.write_text(json.dumps(db,ensure_ascii=False))
+    else:
+        w.checkpoint();l.update(copy.deepcopy(db[k]));w.refresh()
+def ai(w):
+    l=w.layer()
+    if not l or w.busy or w.view_only:return
+    if l.get('frames'):return w.error(tr('AI пока поддерживает только изображения'))
+    data=l['image'];ident=l['id'];project=w.p
+    w.job('ai',lambda:(project,ident,data,P.remove_background(data)))
+
+def shortcuts(w):
+    actions=[a for a in w.actions() if a.property("shortcut_name")];d=QDialog(w);d.setWindowTitle(tr('Горячие клавиши'));f=QFormLayout(d);ed=[]
+    for a in actions:
+        v=QKeySequenceEdit(a.shortcut());f.addRow(a.property('shortcut_name') or a.shortcut().toString(),v);ed.append(v)
+    buttons(d,f)
+    if d.exec():
+        vals=[v.keySequence().toString() for v in ed]
+        if len(set(x for x in vals if x))!=len([x for x in vals if x]):return w.error(tr('Повторяющиеся клавиши'))
+        for a,v in zip(actions,ed):a.setShortcut(v.keySequence())
+        (Path.home()/'.xsibn-shortcuts.json').write_text(json.dumps(vals))
