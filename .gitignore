@@ -7,3 +7,5 @@ __pycache__/
 /release/
 /.build-linux/
 /.build-windows/
+
+/.git-sha1-backup-*/

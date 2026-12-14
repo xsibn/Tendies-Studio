@@ -15,3 +15,23 @@ class NativeTests(unittest.TestCase):
      if 'Background-' in n:self.assertEqual(r.find(E.tag('sublayers'))[0].get('position'),'-200 400')
    q=E.import_layers(f)[0];self.assertEqual(q['poses']['Lock'][:2],[100,200]);self.assertEqual(q['poses']['Home'][:2],[-200,400]);self.assertAlmostEqual(q['poses']['Home'][4],90)
   self.assertEqual(p,original)
+
+ def test_clock_depth_references_all_compositions_and_keeps_video_timing(self):
+  layer=E.make_layer(E.png(E.Image.new('RGBA',(16,16),(255,0,0,128))),'Cover')
+  layer.update(group=E.CLOCK_DEPTH_GROUP,frames=[layer['image']]*2,video_fps=24)
+  project=dict(name='depth',bg='#12101a',duration=.8,damping=50,stiffness=300,layers=[layer])
+  with tempfile.TemporaryDirectory() as d:
+   for video in (False,True):
+    with self.subTest(video=video):
+     path=Path(d)/'depth.tendies'
+     if video:E.export_video(project,path,state_driven=True)
+     else:E.export_v2(project,path)
+     with zipfile.ZipFile(path) as z:
+      plist=next(n for n in z.namelist() if n.endswith('/Wallpaper.plist'))
+      metadata=E.plistlib.loads(z.read(plist))['assets']['lockAndHome']['default']
+      root=plist.rsplit('/',1)[0]
+      for key in ('backgroundAnimationFileName','floatingAnimationFileNameKey','foregroundAnimationFileName'):
+       self.assertIn(f'{root}/{metadata[key]}/main.caml',z.namelist())
+      caml=E.ET.fromstring(z.read(f"{root}/{metadata['floatingAnimationFileNameKey']}/main.caml"))
+      cover=next(n for n in caml.iter(E.tag('CALayer')) if n.get('id')==layer['id'])
+      self.assertEqual('timeOffset' in cover.attrib,video)

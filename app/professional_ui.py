@@ -29,8 +29,9 @@ def mp4(w):
     if not d.exec():return
     path=savepath(w,'.mp4')
     if path:
-        w.sync();p=copy.deepcopy(w.p);a,b=w.a.currentText(),w.b.currentText();opts=(fps.value(),half.isChecked(),blur.value(),gpu.isChecked())
-        def work():P.export_mp4(p,path,ff,a,b,*opts);return path
+        p=w.export_project();a,b=w.a.currentText(),w.b.currentText();opts=(fps.value(),half.isChecked(),blur.value(),gpu.isChecked())
+        def work(control):
+            return control.export(path, lambda target: P.export_mp4(p,target,ff,a,b,*opts,checkpoint=control.check))
         w.job('clip',work)
 def buttons(d,f):
     b=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);b.accepted.connect(d.accept);b.rejected.connect(d.reject);f.addRow(b)
@@ -39,8 +40,12 @@ def sequence(w):
     if QMessageBox.question(w,tr('Эксперимент'),tr('До 48 кадров, сведённая композиция, без глубины. Совместимость с iPhone не подтверждена. Продолжить?'))!=QMessageBox.StandardButton.Yes:return
     path=savepath(w,'.tendies')
     if path:
-        p=copy.deepcopy(w.p);a,b=w.a.currentText(),w.b.currentText()
-        def work():q=P.frame_project(p,a,b);q["manual_ios_states"]= (a,b)!=("Lock","Home") or p.get("manual_ios_states",False);E.export_v2(q,path,True);return path
+        p=w.export_project();a,b=w.a.currentText(),w.b.currentText()
+
+        def work(control):
+            q = P.frame_project(p,a,b,checkpoint=control.check)
+            q['manual_ios_states'] = (a,b) != ('Lock','Home') or p.get('manual_ios_states',False)
+            return control.export(path, lambda target: E.export_v2(q,target,True,checkpoint=control.check))
         w.job('export',work)
 def curves(w):
     l=w.layer()
@@ -70,7 +75,7 @@ def resources(w):
     d=QDialog(w);d.setWindowTitle(tr('Ресурсы проекта'));d.resize(520,440);f=QVBoxLayout(d);lst=QListWidget();f.addWidget(lst)
     for l in w.p['layers']:
         pix=QPixmap();pix.loadFromData(base64.b64decode(l['image']));item=QListWidgetItem(QIcon(pix),f'{l["name"]} · {len(l.get("frames",[]))} frames · {pix.width()} × {pix.height()}');lst.addItem(item)
-    b=QPushButton(tr('Выбрать слой'));f.addWidget(b);b.clicked.connect(lambda:(w.layers.setCurrentRow(lst.currentRow()),d.accept()) if lst.currentRow()>=0 else None);d.exec()
+    b=QPushButton(tr('Выбрать слой'));f.addWidget(b);b.clicked.connect(lambda:(w.layers.set_layer(lst.currentRow()),d.accept()) if lst.currentRow()>=0 else None);d.exec()
 def history(w):
     if w.view_only:return
     d=QDialog(w);d.setWindowTitle(tr('История проекта'));f=QVBoxLayout(d);lst=QListWidget();f.addWidget(lst)
@@ -93,10 +98,30 @@ def presets(w):
         w.checkpoint();l.update(copy.deepcopy(db[k]));w.refresh()
 def ai(w):
     l=w.layer()
-    if not l or w.busy or w.view_only:return
-    if l.get('frames'):return w.error(tr('AI пока поддерживает только изображения'))
+    if not l or w.busy or w.view_only or l.get('particles'):return
+    if l.get('frames'):
+        project, ident, current = w.p, l['id'], l['frames']
+        source = l.get('original_frames', current)
+
+        from video_mask_ui import VideoMaskDialog
+        dialog = VideoMaskDialog(w, source, l.get('video_mask_settings', {}))
+        if not dialog.exec():
+            return
+        settings = dialog.settings()
+
+        def work(control):
+            from automask import remove_video_background
+
+            def progress(done, total):
+                w.report_progress('Автомаска видео', done, total)
+
+            frames = remove_video_background(source, progress, checkpoint=control.check, **settings)
+            return project, ident, current, source, frames, settings
+
+        w.job('ai_video', work)
+        return
     data=l['image'];ident=l['id'];project=w.p
-    w.job('ai',lambda:(project,ident,data,P.remove_background(data)))
+    w.job('ai',lambda control:(project,ident,data,P.remove_background(data)))
 
 def shortcuts(w):
     actions=[a for a in w.actions() if a.property("shortcut_name")];d=QDialog(w);d.setWindowTitle(tr('Горячие клавиши'));f=QFormLayout(d);ed=[]

@@ -1,11 +1,16 @@
 """Settings and compatibility summary for .tendies export."""
 from PyQt6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPlainTextEdit,
     QVBoxLayout,
 )
 
 import engine as E
+import motion as M
+from motion_ui import tx
+import effects as F
 import professional as P
+import layer_groups as LG
+from image_motion import spin_rpm
 from export_options import frame_plan
 from localization import tr
 
@@ -18,6 +23,10 @@ class ExportDialog(QDialog):
         self.project = project
         self.video_layers = [layer for layer in project['layers']
                              if layer.get('frames') and not layer.get('hidden')]
+        self.particle_layers = [
+            layer for layer in project['layers']
+            if not layer.get('hidden') and F.particle_mode(layer) != 'static'
+        ]
         self.source_costs = None
 
         layout = QVBoxLayout(self)
@@ -25,12 +34,18 @@ class ExportDialog(QDialog):
         layout.addLayout(form)
 
         self.mode = QComboBox()
+        if M.active(project):
+            self.mode.addItem('Motion · Lock ↔ Home','motion')
+            self.mode.addItem(tx('Motion · Цикл','Motion · Loop'),'motion_loop')
         if self.video_layers:
             self.mode.addItem(tr('По состоянию iPhone (Lock ↔ Home)'), 'state')
             self.mode.addItem(tr('Зацикливание'), 'loop')
             self.mode.addItem(tr('Туда-обратно'), 'pingpong')
-        self.mode.addItem(tr('Native iOS · первый кадр') if self.video_layers else 'Native iOS', 'native')
-        self.mode.addItem(tr('Advanced CAML · первый кадр') if self.video_layers else 'Advanced CAML', 'advanced')
+        elif self.particle_layers:
+            self.mode.addItem(tr('Анимированные частицы'), 'particle')
+        has_animation = self.video_layers or self.particle_layers
+        self.mode.addItem(tr('Native iOS · первый кадр') if has_animation else 'Native iOS', 'native')
+        self.mode.addItem(tr('Advanced CAML · первый кадр') if has_animation else 'Advanced CAML', 'advanced')
         form.addRow(tr('Режим'), self.mode)
 
         self.fps = QComboBox()
@@ -44,6 +59,13 @@ class ExportDialog(QDialog):
             self.scale.addItem(f'{scale}%', scale / 100)
         form.addRow(tr('Размер видеотекстур'), self.scale)
 
+        if M.active(project):
+            self.fps.setCurrentText('12')
+            self.scale.setCurrentIndex(2)
+        self.compact = QCheckBox(tx('Сократить текстуры без потери качества','Trim textures losslessly'))
+        self.compact.setChecked(True)
+        self.compact.toggled.connect(self.update_summary)
+        form.addRow(self.compact)
         self.estimate = QLabel()
         self.estimate.setWordWrap(True)
         layout.addWidget(self.estimate)
@@ -71,13 +93,27 @@ class ExportDialog(QDialog):
 
     def update_summary(self):
         mode, fps, scale = self.options()
-        animated = mode in ('state', 'loop', 'pingpong')
+        motion = mode in ('motion','motion_loop')
+        animated = motion or mode in ('state', 'loop', 'pingpong', 'particle')
         self.fps.setEnabled(animated)
         self.scale.setEnabled(animated)
         self.export_button.setEnabled(True)
         self.estimate.setVisible(animated)
+        self.compact.setVisible(motion)
 
-        if animated:
+        if motion:
+            size,groups,count,cost,valid = M.plan(self.project,fps,scale)
+            prefix = tx('До оптимизации · ','Before optimization · ') if self.compact.isChecked() else ''
+            self.estimate.setText(prefix+f'{size[0]} × {size[1]} · {count} × {len(groups)} · {cost/2**20:.1f} MiB RGBA')
+            self.export_button.setEnabled(valid)
+            notes = [tx('Слои сведены по планам глубины. Переход Lock → Home, все эффекты Motion. Проверка на iPhone необходима.',
+                        'Renders Lock → Home with Motion effects by depth plane. Test on iPhone.')]
+            if self.compact.isChecked():
+                notes.append(tx('Неизменные области и пустые поля исключаются из анимации. Для обработки используется временное место на диске. Отключите для полноэкранных кадров RC1.',
+                                'Trims constant and transparent areas using temporary disk space. Disable for full-frame RC1 tracks.'))
+            if not valid or cost>256*2**20:
+                notes.append(tx('Уменьшите FPS или размер текстур.','Lower FPS or texture size.'))
+        elif animated:
             try:
                 notes = self.video_summary(mode, fps, scale)
             except (ValueError, OSError) as exc:
@@ -93,10 +129,16 @@ class ExportDialog(QDialog):
                 if self.project.get('manual_ios_states'):
                     notes.append(tr('Ручные состояния игнорируются в Native iOS.'))
                 if any(layer.get('keys') or layer.get('curves') or layer.get('ease') == 'bezier'
-                       for layer in self.project['layers']):
+                       for layer in self.project['layers']) or any(
+                           folder.get('keys') for folder in self.project.get('layer_folders',{}).values()):
                     notes.append(tr('Промежуточные ключи и собственные кривые не экспортируются в Native iOS. Для них явно включите Advanced CAML.'))
                 if any(E.dynamic_rotation(layer) for layer in self.project['layers']):
                     notes.append(tr('Конечные углы экспортируются; вращение и полные обороты на iPhone не проверены.'))
+        if any(not layer.get('hidden') and spin_rpm(layer) for layer in self.project['layers']):
+            notes.append(tr('Непрерывное вращение изображений использует анимацию CAML. Проверьте воспроизведение на iPhone.'))
+        if M.active(self.project) and not motion:
+            notes.insert(0,tx('Этот режим не включает Motion. Выберите Motion выше.',
+                              'Motion effects omitted. Choose Motion above to include them.'))
         self.details.setPlainText('\n\n'.join(notes))
 
     def video_summary(self, mode, fps, scale):
@@ -106,16 +148,24 @@ class ExportDialog(QDialog):
             ]
         plans = [frame_plan(costs, layer.get('video_fps', 12), fps)[0]
                  for layer, costs in zip(self.video_layers, self.source_costs)]
-        count = sum(map(len, plans))
+        particle_counts = [len(frame_plan(F.particle_frames(layer), F.PARTICLE_FPS, fps)[0])
+                           for layer in self.particle_layers]
+        count = sum(map(len, plans)) + sum(particle_counts)
         encoded = sum(png for plan in plans for png, _ in plan)
-        rgba = sum(size for plan in plans for _, size in plan) * scale ** 2
+        width, height = F.PARTICLE_SIZE
+        particle_rgba = sum(particle_counts) * width * height * 4
+        rgba = (particle_rgba + sum(size for plan in plans for _, size in plan)) * scale ** 2
         mib = 1024 ** 2
         self.estimate.setText(tr('{count} текстур · ≈ {rgba:.0f} МиБ RGBA').format(
             count=count, rgba=rgba / mib))
-        notes = [tr('Разблокировка запускает видео вперёд, блокировка — назад.') if mode == 'state'
-                 else tr('Видео воспроизводится независимо от блокировки.')]
+        notes = []
+        if self.video_layers:
+            notes.append(tr('Разблокировка запускает видео вперёд, блокировка — назад.') if mode == 'state'
+                         else tr('Видео воспроизводится независимо от блокировки.'))
+        if self.particle_layers:
+            notes.append(tr('Каждый слой частиц сохраняет свой режим: цикл или Lock ↔ Home.'))
         notes.append(tr('Без звука. Размер текстур указан до обработки эффектов и поворота.'))
-        if scale == 1:
+        if scale == 1 and not self.particle_layers:
             notes.append(tr('PNG выбранных исходных кадров: ≈ {size:.0f} МиБ.').format(size=encoded / mib))
         else:
             notes.append(tr('Размер PNG станет известен после перекодирования.'))
@@ -129,6 +179,8 @@ class ExportDialog(QDialog):
         if any(layer.get('keys') or layer.get('curves') or layer.get('effect_keys') or layer.get('particles')
                for layer in self.project['layers']):
             notes.append(tr('При видеоэкспорте используются конечные позы и статические эффекты.'))
+        if any(LG.authored(folder) for folder in self.project.get('layer_folders',{}).values()):
+            notes.append(tr('В видеоэкспорте сохраняются конечные положения группы.'))
         if self.project.get('camera'):
             notes.append(tr('Камера не входит в видеоэкспорт.'))
         return notes

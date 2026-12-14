@@ -24,4 +24,11 @@ def change(p,device):
         if l.get('particles'):l['w'],l['h']=nw,nh
         for pose in list(l['poses'].values())+[v for keys in l.get('keys',{}).values() for v in keys.values()]:
             pose[0]=pose[0]*nw/w;pose[1]=pose[1]*nh/h
+    for group in p.get('layer_folders',{}).values():
+        if 'poses' not in group:
+            continue
+        group['w']*=factor;group['h']*=factor
+        group['pivot'][0]*=nw/w;group['pivot'][1]*=nh/h
+        for pose in list(group['poses'].values())+[v for keys in group.get('keys',{}).values() for v in keys.values()]:
+            pose[0]*=nw/w;pose[1]*=nh/h
     p['device']=device

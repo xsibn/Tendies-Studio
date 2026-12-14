@@ -8,8 +8,11 @@ NS='http://www.apple.com/CoreAnimation/1.0'
 ET.register_namespace('',NS)
 def tag(s): return '{'+NS+'}'+s
 from project_paths import ASSETS
+from job_control import no_cancel
+from image_motion import add_spin_animation, anchor_offset, caml_pose
 STATES=['Lock','Locked','Home','Unlock','Sleep']
-GROUPS=['Background','Floating','Foreground']
+CLOCK_DEPTH_GROUP='Floating'
+GROUPS=['Background',CLOCK_DEPTH_GROUP,'Foreground']
 def png(im):
  b=io.BytesIO(); im.save(b,format='PNG'); return b.getvalue()
 def make_layer(data,name,screen=(390,844)):
@@ -65,7 +68,7 @@ def prune_constant_springs(tree):
    if (e.get('targetId'),e.get('key')) in constant:elements.remove(e)
  return tree
 
-def export(project,path,template=ASSETS/'template.tendies',prune=True,native=False):
+def export(project,path,template=ASSETS/'template.tendies',prune=True,native=False, *, checkpoint=no_cancel):
  with zipfile.ZipFile(template) as z: files={n:z.read(n) for n in z.namelist()}
  sw,sh,pw,ph,scale=D.spec(project)
  for group in GROUPS:
@@ -75,24 +78,28 @@ def export(project,path,template=ASSETS/'template.tendies',prune=True,native=Fal
    root.set('bounds',f'0 0 {sw} {sh}');root.set('position',f'{sw/2} {sh/2}')
   for n in list(files):
    if n.startswith(prefix+'assets/'): del files[n]
-  if group=='Floating': ET.SubElement(subs,tag('CALayer'),dict(id=str(uuid.uuid4()),name='DepthAnchor',bounds='0 0 4 4',position=f'{sw/2:g} {sh*664/844:g}',opacity='0.01',backgroundColor='0 0 0 0.01'))
+  if group==CLOCK_DEPTH_GROUP: ET.SubElement(subs,tag('CALayer'),dict(id=str(uuid.uuid4()),name='DepthAnchor',bounds='0 0 4 4',position=f'{sw/2:g} {sh*664/844:g}',opacity='0.01',backgroundColor='0 0 0 0.01'))
   if group=='Background':
    rgb=[int(project['bg'][i:i+2],16)/255 for i in (1,3,5)]; root.set('backgroundColor',' '.join(map(str,rgb+[1])))
   for st in root.find(tag('states')): st.find(tag('elements')).clear()
   for tr in root.find(tag('stateTransitions')): tr.find(tag('elements')).clear()
   for l in project['layers']:
+   checkpoint()
    if l['group']!=group: continue
-   ident=l['id']; asset='assets/img_'+ident+'.png'; files[prefix+asset]=base64.b64decode(l['image']); x,y,s,o=l['poses']['Home' if native else 'Lock'][:4]
+   ident=l['id']; asset='assets/img_'+ident+'.png'; files[prefix+asset]=base64.b64decode(l['image']); x,y,s,o=caml_pose(l,pose5(l,l['poses']['Home' if native else 'Lock']))[:4]
    layer=ET.SubElement(subs,tag('CALayer'),dict(id=ident,name=l['name'],bounds=f'0 0 {l["w"]*s:.5f} {l["h"]*s:.5f}',position=f'{x} {y}',opacity=str(o),contentsGravity='resize',masksToBounds='1',cornerRadius='0'))
    ET.SubElement(ET.SubElement(layer,tag('contents')),tag('CGImage'),src=asset)
-   if native and dynamic_rotation(l):
+   if 'anchor' in l:
+    u,v=l['anchor'];layer.set('anchorPoint',f'{u} {1-v}')
+   add_spin_animation(layer,l,tag)
+   if native and caml_rotation(l):
     angle=math.radians(pose5(l,l['poses']['Home'])[4]); c,q=math.cos(angle),math.sin(angle)
     layer.set('transform',f'{c} {q} 0 0 {-q} {c} 0 0 0 0 1 0 0 0 0 1')
    for st in root.find(tag('states')):
-    x,y,s,o=l['poses'][st.get('name')][:4]
+    x,y,s,o=caml_pose(l,pose5(l,l['poses'][st.get('name')]))[:4]
     props=[('bounds.size.width',l['w']*s),('bounds.size.height',l['h']*s),('position.x',x),('position.y',y)]
     if not native or len({v[3] for v in l['poses'].values()})>1:props.append(('opacity',o))
-    if native and dynamic_rotation(l):props.append(('transform.rotation.z',math.radians(pose5(l,l['poses'][st.get('name')])[4])))
+    if native and caml_rotation(l):props.append(('transform.rotation.z',math.radians(pose5(l,l['poses'][st.get('name')])[4])))
     for key,v in props:
      e=ET.SubElement(st.find(tag('elements')),tag('LKStateSetValue'),targetId=ident,keyPath=key); ET.SubElement(e,tag('value'),type='real',value=str(v))
    if native:continue
@@ -107,9 +114,19 @@ def export(project,path,template=ASSETS/'template.tendies',prune=True,native=Fal
     if tr.get("fromState") in ("Lock","Home") or tr.get("toState") in ("Lock","Home"):root.find(tag("stateTransitions")).remove(tr)
   elif prune:prune_constant_springs(tree)
   files[main]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
+ has_clock_depth=any(l['group']==CLOCK_DEPTH_GROUP and not l.get('hidden') for l in project['layers'])
  for n in list(files):
   if n.endswith('/Wallpaper.plist'):
-   p=plistlib.loads(files[n]); p['name']=project['name']; p['assets']['lockAndHome']['default']['name']=project['name']; files[n]=plistlib.dumps(p,fmt=plistlib.FMT_BINARY)
+   p=plistlib.loads(files[n])
+   p['name']=project['name']
+   metadata=p['assets']['lockAndHome']['default']
+   metadata['name']=project['name']
+   if has_clock_depth:
+    # Depth samples register all three compositions, even with an empty Foreground.
+    folder=n.rsplit('/',1)[0]+'/'
+    foreground=next(asset for asset in files if asset.startswith(folder) and '_Foreground-' in asset and asset.endswith('/main.caml'))
+    metadata['foregroundAnimationFileName']=foreground[len(folder):].split('/')[0]
+   files[n]=plistlib.dumps(p,fmt=plistlib.FMT_BINARY)
  if (sw,sh,scale)!=(390,844,3):
   oldclass='390w-844h@3x~iphone';newclass=f'{sw}w-{sh}h@{scale}x~iphone'
   def rename(v):
@@ -127,7 +144,9 @@ def export(project,path,template=ASSETS/'template.tendies',prune=True,native=Fal
  files=renew_wallpaper_identity(files)
  old=next(iter(files)).split('/')[1]; new=str(uuid.uuid4()).upper()
  with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as z:
-  for n,b in files.items(): z.writestr(n.replace(old,new),b)
+  for n,b in files.items():
+   checkpoint()
+   z.writestr(n.replace(old,new),b)
  with zipfile.ZipFile(path) as z:
   assert z.testzip() is None
   for n in z.namelist():
@@ -165,11 +184,15 @@ def pose_at(layer,a,b,t):
  elif mode=='out':u=1-(1-u)**2
  return [p+(q-p)*(bezier_ease(max(0,min(1,(t-x)/(y-x))),layer["curves"][name]) if name in layer.get("curves",{}) else u) for name,p,q in zip(("x","y","scale","opacity","rotation"),frames[x],frames[y])]
 
+def caml_rotation(layer):
+ return dynamic_rotation(layer) or ('anchor' in layer and pose5(layer,layer['poses']['Lock'])[4] != 0)
+
+
 def stable_project(p):
  p=copy.deepcopy(p)
  for l in p['layers']:
   if l.get('hidden'): continue
-  if dynamic_rotation(l):normalize_rotation(l);continue
+  if caml_rotation(l):normalize_rotation(l);continue
   angle=pose5(l,l['poses']['Lock'])[4]
   if angle:
    im=decode(l['image']).rotate(angle,Image.Resampling.BICUBIC,expand=True); original=decode(l['image']); l['w']*=im.width/original.width; l['h']*=im.height/original.height;l['image']=base64.b64encode(png(im)).decode()
@@ -202,12 +225,12 @@ def sync_ios_inplace(p):
   if original or keys:l['keys']=keys
  return p
 
-def export_v2(p,path,experimental=False):
+def export_v2(p,path,experimental=False, *, checkpoint=no_cancel):
  if not experimental:
   p=copy.deepcopy(p);p['manual_ios_states']=False
-  p=stable_project(synchronize_ios_states(p));export(p,path,native=True);return
- p=stable_project(synchronize_ios_states(p)); export(p,path,prune=False)
- rotating={l['id'] for l in p['layers'] if dynamic_rotation(l)}
+  p=stable_project(synchronize_ios_states(p));export(p,path,native=True,checkpoint=checkpoint);return
+ p=stable_project(synchronize_ios_states(p)); export(p,path,prune=False,checkpoint=checkpoint)
+ rotating={l['id'] for l in p['layers'] if caml_rotation(l)}
  if not experimental and not rotating:return
  with zipfile.ZipFile(path) as z: files={n:z.read(n) for n in z.namelist()}
  byid={l['id']:l for l in p['layers']}
@@ -245,30 +268,34 @@ def export_v2(p,path,experimental=False):
       anim=ET.SubElement(e,tag('animation'),type='CAKeyframeAnimation',keyPath=key,duration=str(p['duration']),fillMode='backwards',calculationMode='discrete' if l.get('discrete_frame') and idx==3 else 'linear')
       vals=ET.SubElement(anim,tag('values')); times=ET.SubElement(anim,tag('keyTimes'))
       for t in sorted({i/60 for i in range(61)} | {float(k) for k in l.get('keys',{}).get(a+'>'+b,{})}):
-       ET.SubElement(vals,tag('real'),value=str((round(pose_at(l,a,b,t)[idx]) if l.get('discrete_frame') and idx==3 else pose_at(l,a,b,t)[idx])*mul)); ET.SubElement(times,tag('real'),value=str(t))
+       ET.SubElement(vals,tag('real'),value=str((round(pose_at(l,a,b,t)[idx]) if l.get('discrete_frame') and idx==3 else caml_pose(l,pose5(l,pose_at(l,a,b,t)))[idx])*mul)); ET.SubElement(times,tag('real'),value=str(t))
     transitions.insert(0,tr)
   files[n]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
  tmp=str(path)+'.tmp'
  with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
-  for n,b in files.items():z.writestr(n,b)
+  for n,b in files.items():
+   checkpoint()
+   z.writestr(n,b)
  with zipfile.ZipFile(tmp) as z:
   if z.testzip():raise ValueError('ZIP повреждён')
  Path(tmp).replace(path)
 
 
-def import_layers(f):
+def import_layers(f, *, checkpoint=no_cancel):
  layers=[]
  with zipfile.ZipFile(f) as z:
   for group in GROUPS:
    for n in z.namelist():
     if group+'-' not in n or not n.endswith('/main.caml'):continue
     root=ET.fromstring(z.read(n)).find(tag('CALayer')); prefix=n.rsplit('/',1)[0]+'/'
-    for e in root.find(tag('sublayers')):
+    for e in root.iter(tag('CALayer')):
+     checkpoint()
      img=e.find(tag('contents'))
-     if img is None or not img.get('src'):img=e.find('.//'+tag('CGImage'))
      if img is None:continue
+     if not img.get('src'):img=img.find('.//'+tag('CGImage'))
+     if img is None or not img.get('src'):continue
      l=make_layer(z.read(prefix+img.get('src')),e.get('name','Image'));l['group']=group; bounds=list(map(float,e.get('bounds').split()));x,y=map(float,e.get('position').split());l['w'],l['h']=bounds[2:];l['poses']={k:[x,y,1,float(e.get('opacity','1'))] for k in STATES}
-     for st in root.find(tag('states')):
+     for st in root.findall(f"{tag('states')}/{tag('LKState')}"):
       k=st.get('name');p=l['poses'].get(k)
       if p is None:continue
       for v in st.iter(tag('LKStateSetValue')):
@@ -277,11 +304,18 @@ def import_layers(f):
        if key=='position.x':p[0]=val
        elif key=='position.y':p[1]=val
        elif key=='bounds.size.width':p[2]=val/l['w']
+       elif key=='transform.scale.xy':p[2]=val
        elif key=='opacity':p[3]=val
        elif key=='transform.rotation.z':
         if len(p)==4:p.append(0)
         p[4]=math.degrees(val)
-     names={st.get("name") for st in root.find(tag("states"))}
+     if e.get('anchorPoint') and e.get('anchorPoint') != '0.5 0.5':
+      u,v=map(float,e.get('anchorPoint').split())
+      l['anchor']=[u,1-v]
+      for pose in l['poses'].values():
+       dx,dy=anchor_offset(l,pose5(l,pose))
+       pose[0]-=dx;pose[1]-=dy
+     names={st.get("name") for st in root.findall(f"{tag('states')}/{tag('LKState')}")}
      if names=={"Locked","Unlock","Sleep"}:
       l["poses"]["Lock"]=copy.deepcopy(l["poses"]["Locked"]);l["poses"]["Home"]=copy.deepcopy(l["poses"]["Unlock"])
      layers.append(l)
@@ -332,15 +366,36 @@ def cache_pixmap(cache,key,pix,budget=96*1024**2):
  while len(cache)>1 and (len(cache)>64 or sum(v.width()*v.height()*4 for v in cache.values())>budget):
   cache.pop(next(iter(cache)))
 
-def export_video(p,path,autoreverse=False,state_driven=False):
+def export_video(p,path,autoreverse=False,state_driven=False, *, checkpoint=no_cancel, texture_files=None):
  """Independent continuous texture animation, experimental on PosterKit.
  Native endpoint geometry is preserved; state mode animates timeOffset.
  """
  import effects as F
+ import hashlib
  p=copy.deepcopy(p);p['manual_ios_states']=False
- p=synchronize_ios_states(p);tracks={};video_budget(p['layers'])
+ sync_ios_inplace(p);tracks={};video_budget(p['layers'])
+ texture_files = texture_files or {}
+ # These paths are created by the exporter, never read from a project.
+ if texture_files:
+  if any(l.get('frames') for l in p['layers']):
+   raise ValueError('Mixed texture sources')
+  total=encoded=rgba=0
+  for paths in texture_files.values():
+   if not paths or len(paths)>VIDEO_MAX_LAYER_FRAMES:
+    raise ValueError('Invalid Motion track length')
+   total+=len(paths)
+   for file in paths:
+    checkpoint()
+    encoded+=file.stat().st_size
+    with Image.open(file) as im:rgba+=im.width*im.height*4
+    if total>VIDEO_MAX_TOTAL_FRAMES or encoded>VIDEO_MAX_PNG_BYTES or rgba>VIDEO_MAX_RGBA_BYTES:
+     raise ValueError('Motion: lower resolution or FPS')
  for l in p['layers']:
+  checkpoint()
   if l.get('hidden'):continue
+  if l['id'] in texture_files:
+   tracks[l['id']]=(texture_files[l['id']],l['video_fps'],'state' if state_driven else 'loop')
+   continue
   frames=l.get('frames')
   if not frames:
    l['image']=F.layer_image(l,F.particle_image(l) if l.get('particles') else None);continue
@@ -348,29 +403,47 @@ def export_video(p,path,autoreverse=False,state_driven=False):
   if not math.isfinite(fps) or fps<=0:raise ValueError('Invalid video FPS')
   # Static rotation is baked consistently into every texture by matching the
   # geometry adjustment performed by stable_project on the first frame.
-  angle=pose5(l,l['poses']['Lock'])[4] if not dynamic_rotation(l) else 0
-  rendered=[F.layer_image(l,f) for f in frames]
+  angle=pose5(l,l['poses']['Lock'])[4] if not caml_rotation(l) else 0
+  rendered=[]
+  for frame in frames:
+   checkpoint()
+   rendered.append(F.layer_image(l,frame))
   l['image']=rendered[0]
   if angle:
-   rendered=[base64.b64encode(png(decode(f).rotate(angle,Image.Resampling.BICUBIC,expand=True))).decode() for f in rendered]
-  tracks[l['id']]=(rendered,fps)
- video_budget([{'frames':frames} for frames,fps in tracks.values()])
+   for i, frame in enumerate(rendered):
+    checkpoint()
+    rendered[i]=base64.b64encode(png(decode(frame).rotate(angle,Image.Resampling.BICUBIC,expand=True))).decode()
+  mode=l.get('texture_playback') or ('state' if state_driven else 'pingpong' if autoreverse else 'loop')
+  tracks[l['id']]=(rendered,fps,mode)
+ if not texture_files:video_budget([{'frames':frames} for frames,_,_ in tracks.values()])
  with tempfile.TemporaryDirectory() as d:
-  f=Path(d)/'base.tendies';export(stable_project(p),f,native=True)
+  f=Path(d)/'base.tendies';export(stable_project(p),f,native=True,checkpoint=checkpoint)
   with zipfile.ZipFile(f) as z:files={n:z.read(n) for n in z.namelist()}
   for n in list(files):
+   checkpoint()
    if not n.endswith('/main.caml'):continue
    tree=ET.fromstring(files[n]);root=tree.find(tag('CALayer'));prefix=n.rsplit('/',1)[0]+'/'
    for layer in root.find(tag('sublayers')):
     ident=layer.get('id')
     if ident not in tracks:continue
-    frames,fps=tracks[ident];paths=[]
+    frames,fps,mode=tracks[ident];paths=[];seen={}
     for i,frame in enumerate(frames):
-     asset=f'assets/video_{ident}_{i:04d}.png';files[prefix+asset]=base64.b64decode(frame);paths.append(asset)
+     checkpoint()
+     # Keep repeated samples in the CAML timeline, store their PNG only once.
+     if ident in texture_files:
+      with frame.open('rb') as handle:
+       digest=hashlib.sha256(handle.read()).digest()
+     else:
+      digest=hashlib.sha256(frame.encode('ascii') if isinstance(frame,str) else frame).digest()
+     if digest not in seen:
+      asset=f'assets/video_{ident}_{i:04d}.png'
+      seen[digest]=asset
+      files[prefix+asset]=(ident in texture_files,frame)
+     paths.append(seen[digest])
     contents=layer.find(tag('contents'))
     for old in contents.iter(tag('CGImage')):files.pop(prefix+old.get('src'),None)
     contents.clear();contents.set('type','CGImage');contents.set('src',paths[0]);layer.set('contentsFormat','RGBA8')
-    if state_driven and len(paths)>1:
+    if mode=='state' and len(paths)>1:
      # Reproduce the TimeOffset test verified on a real iPhone.
      duration=len(paths)/fps;end=duration*(len(paths)-.5)/len(paths)
      layer.set('speed','0');layer.set('timeOffset',str(end))
@@ -387,21 +460,30 @@ def export_video(p,path,autoreverse=False,state_driven=False):
       ET.SubElement(e,tag('animation'),type='CABasicAnimation',keyPath='timeOffset',duration=str(p['duration']),fillMode='backwards',removedOnCompletion='1')
     elif len(paths)>1:
      # Explicit reverse leg: no duplicated turnaround or loop-boundary frames.
-     playback=paths+paths[-2:0:-1] if autoreverse else paths
+     playback=paths+paths[-2:0:-1] if mode=='pingpong' else paths
      anim=ET.SubElement(ET.SubElement(layer,tag('animations')),tag('animation'),type='CAKeyframeAnimation',keyPath='contents',calculationMode='discrete',beginTime='1e-100',duration=str(len(playback)/fps),removedOnCompletion='0',repeatCount='inf',repeatDuration='0',speed='1',timeOffset='0',autoreverses='0')
      values=ET.SubElement(anim,tag('values'))
      for asset in playback:ET.SubElement(values,tag('CGImage'),src=asset)
    files[n]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
   out=Path(d)/'final.tendies'
   with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
-   for n,b in files.items():z.writestr(n,b)
+   for n,b in files.items():
+    checkpoint()
+    if isinstance(b,tuple):
+     disk,source=b
+     if disk:z.write(source,n)
+     else:z.writestr(n,base64.b64decode(source))
+    else:z.writestr(n,b)
   with zipfile.ZipFile(out) as z:
    if z.testzip():raise ValueError('Invalid archive')
-   for n in z.namelist():
+   members=set(z.namelist())
+   for n in members:
+    checkpoint()
     if not n.endswith('/main.caml'):continue
     for e in ET.fromstring(z.read(n)).iter():
      if e.get('src') and e.tag in (tag('CGImage'),tag('contents'),tag('value')):
-      if n.rsplit('/',1)[0]+'/'+e.get('src') not in z.namelist():raise ValueError('Missing texture')
+      if n.rsplit('/',1)[0]+'/'+e.get('src') not in members:raise ValueError('Missing texture')
+  checkpoint()
   shutil.copyfile(out,path)
 
 

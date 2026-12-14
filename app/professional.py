@@ -1,9 +1,13 @@
 from localization import tr
 """Offline composition renderer and professional project helpers."""
-import copy, math, subprocess, tempfile, base64, json, shutil
+import copy, math, tempfile, base64, json, shutil
 from pathlib import Path
+from job_control import no_cancel, run_ffmpeg
 from PIL import Image, ImageChops, ImageDraw
 import engine as E
+import motion as M
+import layer_groups as LG
+from image_motion import spun_pose
 import effects as F
 import devices as D
 from motion_curve import ease
@@ -24,16 +28,18 @@ def camera_pose(p,l,pose,t):
 def frame_image(l,t,duration):
     data=l['image']; frames=l.get('frames',[])
     if frames:data=frames[E.video_frame_index(len(frames),t)]
-    if l.get('particles'):data=F.particle_image(l,t*duration)
+    if l.get('particles'):data=F.particle_at(l,t*duration,t)
     local=dict(l,effects=effects_at(l,t));return F.layer_image(local,data)
 
 def render_frame(p,t,a='Lock',b='Home',resolution=None):
     w,h,pw,ph,_=D.spec(p);pw,ph=resolution or (pw,ph);sx,sy=pw/w,ph/h
+    if M.active(p):
+        return M.render(p,t,a,b,(pw,ph)).convert('RGB')
     im=Image.new('RGBA',(pw,ph),p['bg'])
     for group in E.GROUPS:
         for l in p['layers']:
             if l['group']!=group or l.get('hidden'):continue
-            x,y,z,o,r=camera_pose(p,l,E.pose5(l,E.pose_at(l,a,b,t)),t)
+            x,y,z,o,r=spun_pose(l,camera_pose(p,l,LG.world_pose(p,l,a,b,t),t),t*p['duration'])
             if o<=0:continue
             src=E.decode(frame_image(l,t,p['duration']))
             # Inverse affine maps directly into the output, avoiding enormous overscan allocations.
@@ -52,16 +58,18 @@ def render_blur(p,t,a,b,resolution,samples=1,fps=30):
         f=render_frame(p,tt,a,b,resolution);result=f if result is None else Image.blend(result,f,1/(i+1))
     return result
 
-def export_mp4(p,path,ffmpeg,a='Lock',b='Home',fps=30,half=False,blur=1,gpu=False):
+def export_mp4(p,path,ffmpeg,a='Lock',b='Home',fps=30,half=False,blur=1,gpu=False, *, checkpoint=no_cancel):
     _,_,w,h,_=D.spec(p);w,h=(w//2,h//2) if half else (w,h);w+=w%2;h+=h%2
     count=max(2,math.ceil(p['duration']*fps)+1)
     if count>1801:raise ValueError('Maximum 1801 frames per export')
     with tempfile.TemporaryDirectory() as d:
         d=Path(d)
-        for i in range(count):render_blur(p,i/(count-1),a,b,(w,h),blur,fps).save(d/f'{i:05d}.png')
+        for i in range(count):
+            checkpoint()
+            render_blur(p,i/(count-1),a,b,(w,h),blur,fps).save(d/f'{i:05d}.png')
         output=d/'output.mp4'; common=[ffmpeg,'-y','-v','error','-framerate',str(fps),'-i',str(d/'%05d.png'),'-pix_fmt','yuv420p','-movflags','+faststart']
         for codec in (['h264_nvenc','libx264'] if gpu else ['libx264']):
-            r=subprocess.run(common+['-c:v',codec,str(output)],capture_output=True,timeout=600,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            r=run_ffmpeg(common+['-c:v',codec,str(output)],capture_output=True,check=False,timeout=600,checkpoint=checkpoint)
             if r.returncode==0:shutil.copyfile(output,path);return codec
         raise RuntimeError(r.stderr.decode(errors='replace'))
 
@@ -74,10 +82,11 @@ def compatibility(p):
     if p.get('device',D.DEFAULT)!=D.DEFAULT:notes.append(tr('Выбранная модель iPhone требует проверки на устройстве.'))
     return notes
 
-def frame_project(p,a='Lock',b='Home',fps=8):
+def frame_project(p,a='Lock',b='Home',fps=8, *, checkpoint=no_cancel):
     """Experimental: a flattened image sequence encoded as discrete opacity keys."""
     count=min(48,max(2,math.ceil(p['duration']*fps)+1));out=copy.deepcopy(p);out['layers']=[];w,h=D.size(p)
     for i in range(count):
+        checkpoint()
         im=render_frame(p,i/(count-1),a,b,(w*2,h*2));l=E.make_layer(E.png(im),f'Frame {i+1}',(w,h));l['w'],l['h']=w,h;l['ease']='linear';l['discrete_frame']=True
         l['poses']={k:[w/2,h/2,1,float(i==0),0] for k in E.STATES};l['poses'][b][3]=float(i==count-1)
         keys={};

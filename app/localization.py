@@ -51,3 +51,91 @@ TRANSLATIONS.update({
     'При видеоэкспорте используются конечные позы и статические эффекты.': 'Video export uses endpoint poses and static effects.',
     'Камера не входит в видеоэкспорт.': 'Video export omits camera motion.',
 })
+
+TRANSLATIONS.update({
+    'Автомаска видео': 'Video Auto Mask',
+    'Выбрать текстуру': 'Choose texture',
+    'Заменить текстуру': 'Replace texture',
+})
+
+TRANSLATIONS.update({
+    'Ход операции': 'Operation progress',
+    'Импорт файлов…': 'Importing files…',
+    'Импорт изображения…': 'Importing image…',
+    'Декодирование видео…': 'Decoding video…',
+    'Чтение .tendies…': 'Reading .tendies…',
+    'Подготовка .tendies…': 'Preparing .tendies…',
+    'Экспорт MP4…': 'Exporting MP4…',
+    'Добавление слоёв…': 'Adding layers…',
+    'Добавление ресурсов…': 'Adding assets…',
+    'Подготовка видеотекстур…': 'Preparing video textures…',
+    'Обработка слоёв…': 'Processing layers…',
+    'Сборка .tendies…': 'Packaging .tendies…',
+})
+
+TRANSLATIONS.update({
+    'До': 'Before', 'После': 'After',
+    'Сглаживание между кадрами': 'Frame smoothing',
+    'Мягкость края': 'Edge softness',
+    'Подготовка предпросмотра…': 'Preparing preview…',
+    'Применить к видео': 'Apply to video',
+})
+
+TRANSLATIONS.update({
+    'Отмена операции…': 'Cancelling…',
+    'Операция отменена': 'Operation cancelled',
+})
+
+TRANSLATIONS.update({
+    'Фон за часами': 'Background behind clock',
+    'Перед часами': 'In front of clock',
+    'Передний план': 'Foreground',
+    'Поместить перед часами': 'Place in front of clock',
+})
+
+TRANSLATIONS.update({
+    'Статичный экспорт': 'Still export',
+    'Непрерывный цикл': 'Continuous loop',
+    'По жесту Lock ↔ Home': 'Follow Lock ↔ Home gesture',
+    'Воспроизведение': 'Playback',
+    'Длина анимации': 'Animation length',
+    'Анимированные частицы': 'Animated particles',
+    'Каждый слой частиц сохраняет свой режим: цикл или Lock ↔ Home.': 'Each particle layer keeps its own playback mode: loop or Lock ↔ Home.',
+})
+
+TRANSLATIONS.update({
+    'Композиция': 'Composition',
+    'Сгруппировать': 'Group layers',
+    'Выделите несколько слоёв: Ctrl или Shift': 'Select multiple layers with Ctrl or Shift',
+    'Группа слоёв': 'Layer group',
+    'Переименовать группу': 'Rename group',
+    'Расформировать группу': 'Ungroup',
+    'Переместить в группу': 'Move to group',
+    'Убрать из группы': 'Remove from group',
+})
+
+TRANSLATIONS.update({
+    'Открыть группу': 'Open group',
+    '← Главная композиция': '← Main composition',
+})
+
+TRANSLATIONS.update({
+    'В видеоэкспорте сохраняются конечные положения группы.': 'Video export uses group endpoint poses.',
+})
+
+TRANSLATIONS.update({
+    'Тема оформления': 'Theme',
+    'Лавандовая': 'Lavender', 'Графит': 'Graphite',
+    'Океан': 'Ocean', 'Янтарь': 'Amber',
+})
+
+TRANSLATIONS.update({
+    'Анимация изображения': 'Image animation',
+    'Скорость, об/мин (+ по часовой, − против, 0 выключает)': 'Speed in RPM (+ clockwise, − counterclockwise, 0 off)',
+    'Непрерывное вращение изображений использует анимацию CAML. Проверьте воспроизведение на iPhone.': 'Continuous image rotation uses CAML animation. Test playback on iPhone.',
+})
+
+TRANSLATIONS.update({
+    'Точка привязки': 'Anchor point',
+    'Укажите ось на изображении или перетащите перекрестие': 'Click the image to set the pivot, or drag the crosshair',
+})

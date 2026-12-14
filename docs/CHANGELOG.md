@@ -1,3 +1,11 @@
+# 9.0 Stable
+
+- Motion Studio adds perspective, animation, lighting and lock screen effects with preview and multiselection.
+- Draw paths, animate linked layers, copy motion, stagger layers, label and align artwork.
+- Motion export supports state-driven TimeOffset and looping per depth plane. The default compact mode removes transparent borders, separates fixed opaque regions and keeps constant planes static. Repeated PNGs share a file while retaining every sample.
+- The exporter uses temporary disk space to reduce peak memory. Full-frame Motion remains available. Native iOS and Advanced CAML omit Motion effects.
+- Save editable projects as .xsibn. Existing 8.0 projects can be opened directly. Keep separate copies when using older versions.
+
 # 6.6 Community Edition
 
 See RELEASE_CHECKLIST.md for build and publication gates, QUICKSTART_EN.md or QUICKSTART_RU.md for usage, and THIRD_PARTY_NOTICES.md for licensing. English default; Language menu switches after restart.

@@ -1,4 +1,4 @@
-# Tendies Studio 6.6 — Quick start
+# Tendies Studio 9.0 Stable — Quick start
 1. Run the Windows setup EXE, then open Tendies Studio from Start. Python and FFmpeg are included in the compiled distribution; source builds require dependencies.
 2. Select your iPhone model. Drag multiple images or videos from Explorer into Layers. PNG transparency is supported.
 3. Select a layer and the beginning of the Lock → Home timeline. Move, scale or rotate it, then Apply / Key. Repeat at the end for Home. Play to preview.
@@ -10,3 +10,22 @@ Native export uses iOS timing and endpoint poses; intermediate keys and custom c
 
 ## Auto Mask
 Select a still-image layer and click Auto Mask. Processing takes place locally on CPU; the original is retained and can be restored via the layer context menu. Ctrl+Z undoes the result. The installer provisions the model automatically; no network is needed for inference. Fine details and anime subjects may need manual corrections. Video masks are not supported. Add layer and Tools menus contain the less frequently used controls.
+
+## Motion Studio
+
+Select one or more layers with Ctrl or Shift and open **Motion Studio** in Properties. Pause the preview to scrub. Search by English or Russian name. OK applies changed controls to the selection.
+
+* Center several small images on the same depth plane and enable Carousel together to space their phases evenly. Perspective, scale and stacking simulate depth on flat artwork.
+* Pick a Parent within the same folder and enable Orbit to revolve around it. Moving a child to another folder suspends the link.
+* Echo and Motion Trail sample earlier positions. Add movement first. Phase and cycles control periodic effects. Delay compresses the remaining time. Ping-Pong plays both directions in one transition.
+* Clock reveal and Clock burst move the layer behind the clock. Use a background layer for sparks. iOS supplies the clock.
+* Right-click a layer → **Motion** to draw a path, copy or paste animation, randomize, shake the camera, label, align or stagger layers. A path overrides X/Y with offsets from the starting pose until removed. Esc cancels drawing. Hold Shift to bypass snapping.
+* Paste replaces motion and keys while retaining the destination Lock position. Ctrl+Z undoes changes. Reset Motion keeps ordinary keys, camera settings and depth plane.
+
+Save the editable .xsibn project. Choose **Motion · Lock ↔ Home** or **Motion · Loop** to bake all layers into textures per depth plane. Video and continuous motion are limited to the composition duration. Start at 12 FPS and 50%, reducing either for memory. Verify playback on iPhone. Legacy export modes omit Motion. MP4 contains no system clock.
+
+
+### Export in 9.0 Stable
+
+Motion enables **Trim textures losslessly** by default. The memory estimate uses full frames before trimming. Actual savings depend on motion and transparency. Processing needs temporary disk space for PNGs and may take longer. If seams or misalignment appear on your iPhone, disable trimming and export again at the same FPS and scale. The project remains unchanged.
+

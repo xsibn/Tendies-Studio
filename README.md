@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="72" height="72" alt="Tendies Studio icon">
 </p>
 
-<h1 align="center">Tendies Studio</h1>
+<h1 align="center">Tendies Studio 9.0 Stable</h1>
 
 <p align="center">
   A desktop editor for animated iPhone wallpapers.<br>
@@ -15,6 +15,8 @@
   · <a href="docs/QUICKSTART_RU.md">Инструкция на русском</a>
 </p>
 
+**New in 9.0** · Combine effects in Motion Studio, draw paths, link layers and stagger animations. Motion export keeps clock depth, trims unused pixels and writes repeated PNGs once. Disable trimming for full-frame playback. [Release notes](docs/CHANGELOG.md)
+
 ![Tendies Studio 8.0 with the Night Orbit demo open in the canvas, layers and properties beside it, and motion keyframes on the timeline](docs/workspace.png)
 
 *The 8.0 workspace with a sample Lock → Home animation.*
@@ -24,7 +26,7 @@
 - **Layered wallpapers.** Arrange photos, video, GIFs, text and shapes. Set separate Lock and Home poses and edit motion on the timeline.
 - **Edited media.** Trim, split, reverse or freeze video clips. Adjust photo color, round corners, or remove image backgrounds.
 - **Interactive previews.** Compare Lock and Home side by side or try gestures in iPhone Preview before exporting.
-- **Export for your scene.** Save editable projects as `.xsibn`. Export `.tendies` with state-driven video, loop, ping-pong or a still frame, or render the composition as MP4. The 8.0 export dialog lets you cap FPS and scale video textures without changing the project.
+- **Export for your scene.** Save editable projects as `.xsibn`. Export `.tendies` with state-driven video, loop, ping-pong or a still frame, or render the composition as MP4. The export dialog lets you cap FPS and scale video textures without changing the project.
 
 ## Get started
 

@@ -1,6 +1,7 @@
 """Visual single-layer clip editor; no changes committed until Apply."""
 import base64,time
 from localization import tr
+import themes
 from PyQt6.QtCore import Qt,QTimer,QRectF,QSignalBlocker
 from PyQt6.QtGui import QPixmap,QPainter,QColor,QPen,QShortcut,QKeySequence
 from PyQt6.QtWidgets import *
@@ -17,22 +18,22 @@ class Filmstrip(QWidget):
             if len(self.thumbs)>100:self.thumbs.pop(next(iter(self.thumbs)))
         return self.thumbs[i]
     def paintEvent(self,event):
-        p=QPainter(self);p.fillRect(self.rect(),QColor('#14151e'));x,scale=self.geometry_data();fps=self.e.output_fps();offset=0
-        p.setPen(QColor('#a9a9bd'))
+        p=QPainter(self);p.fillRect(self.rect(),themes.color('#14151e'));x,scale=self.geometry_data();fps=self.e.output_fps();offset=0
+        p.setPen(themes.color('#a9a9bd'))
         total=len(self.e.model.indices());step=max(1,round(total/8))
         for i in range(0,total+1,step):
             xx=x+i*scale;p.drawLine(int(xx),23,int(xx),30);p.drawText(QRectF(xx,2,68,19),f'{i/fps:.2f}s')
         for j,(a,b) in enumerate(self.e.model.segments):
-            left=x+offset*scale;w=(b-a)*scale;r=QRectF(left,34,w,64);p.fillRect(r,QColor('#453958'))
+            left=x+offset*scale;w=(b-a)*scale;r=QRectF(left,34,w,64);p.fillRect(r,themes.color('#453958'))
             p.save();p.setClipRect(r)
             cells=max(1,int(w/80))
             for k in range(cells):
                 idx=a+min(b-a-1,int((b-a)*k/cells));pix=self.thumbnail(idx);p.drawPixmap(QRectF(left+k*w/cells,37,w/cells,54),pix,QRectF(pix.rect()))
-            p.restore();p.setPen(QPen(QColor('#d6baff' if j==self.e.selected else '#77678f'),2));p.drawRect(r)
+            p.restore();p.setPen(QPen(themes.color('#d6baff' if j==self.e.selected else '#77678f'),2));p.drawRect(r)
             if j==self.e.selected:
-                p.fillRect(QRectF(left,34, min(7,w/3),64),QColor('#cfb6ef'));p.fillRect(QRectF(left+w-min(7,w/3),34,min(7,w/3),64),QColor('#cfb6ef'))
+                p.fillRect(QRectF(left,34, min(7,w/3),64),themes.color('#cfb6ef'));p.fillRect(QRectF(left+w-min(7,w/3),34,min(7,w/3),64),themes.color('#cfb6ef'))
             offset+=b-a
-        xx=x+(self.e.seek.value()+.5)*scale;p.setPen(QPen(QColor('#f6e8ff'),2));p.drawLine(int(xx),23,int(xx),108);p.end()
+        xx=x+(self.e.seek.value()+.5)*scale;p.setPen(QPen(themes.color('#f6e8ff'),2));p.drawLine(int(xx),23,int(xx),108);p.end()
     def mousePressEvent(self,event):
         if event.button()!=Qt.MouseButton.LeftButton:return
         self.e.pause();x,s=self.geometry_data();f=max(0,min(len(self.e.model.indices())-1,int((event.position().x()-x)/s)));j,o=self.e.model.locate(f);self.e.selected=j
@@ -55,7 +56,7 @@ class Filmstrip(QWidget):
 
 class VideoDialog(QDialog):
     def __init__(self,parent,layer):
-        super().__init__(parent);self.setWindowTitle(tr('Видеомонтаж / Clip editor'));self.resize(880,580);self.frames=layer['frames'];self.n=len(self.frames);self.fps0=float(layer.get('video_fps',12));self.model=ClipTimeline(self.n);self.selected=0;self.still_frame=None;self.clock=0;self.anchor=0
+        super().__init__(parent);self.setWindowTitle(tr('Видеомонтаж / Clip editor'));self.resize(880,580);self.frames=layer['frames'];self.n=len(self.frames);self.fps0=float(layer.get('video_fps',12));self.model=ClipTimeline(self.n);self.selected=0;self.still_frame=None;self.still_index=None;self.clock=0;self.anchor=0
         v=QVBoxLayout(self);header=QHBoxLayout();v.addLayout(header);header.addWidget(QLabel(str(layer.get('name','Video'))));header.addStretch();header.addWidget(QLabel(f'{self.n} {tr("кадров")} · {self.fps0:g} FPS'))
         body=QHBoxLayout();v.addLayout(body,1);self.image=QLabel();self.image.setMinimumSize(200,160);self.image.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored);self.image.setAlignment(Qt.AlignmentFlag.AlignCenter);self.image.setProperty('previewSurface', True);body.addWidget(self.image,1)
         side=QVBoxLayout();body.addLayout(side);form=QFormLayout();side.addLayout(form);self.start=QSpinBox();self.end=QSpinBox();self.start.setRange(1,self.n);self.end.setRange(1,self.n);form.addRow(tr('Первый кадр'),self.start);form.addRow(tr('Последний кадр'),self.end)
@@ -112,7 +113,14 @@ class VideoDialog(QDialog):
         n=len(self.model.indices());i=self.anchor+int((time.monotonic()-self.clock)*self.output_fps())*(-1 if self.reverse.isChecked() else 1)
         if not self.loop.isChecked() and not 0<=i<n:self.seek.setValue(max(0,min(n-1,i)));self.pause();return
         self.seek.setValue(i%n)
-    def still(self):self.still_frame=self.frames[self.model.indices()[self.seek.value()]];self.accept()
+    def still(self):
+        self.still_index = self.model.indices()[self.seek.value()]
+        self.still_frame = self.frames[self.still_index]
+        self.accept()
     def done(self,result):self.pause();super().done(result)
+    def result_indices(self):
+        ids = self.model.indices()
+        return ids[::-1] if self.reverse.isChecked() else ids
+
     def result_values(self):
-        ids=self.model.indices();return [self.frames[i] for i in (ids[::-1] if self.reverse.isChecked() else ids)],self.output_fps()
+        return [self.frames[i] for i in self.result_indices()], self.output_fps()

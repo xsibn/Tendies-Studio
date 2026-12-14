@@ -4,6 +4,8 @@ import math
 
 from PIL import Image
 import engine as E
+import effects as F
+from job_control import no_cancel
 
 
 def frame_plan(frames, source_fps, fps_limit):
@@ -20,14 +22,31 @@ def frame_plan(frames, source_fps, fps_limit):
     return [frames[index] for index in indices], fps * retained / count
 
 
-def prepare_video(project, fps_limit, scale):
+def prepare_video(project, fps_limit, scale, *, checkpoint=no_cancel):
     """Update an isolated export copy, keeping layer geometry and clip duration."""
     for layer in project['layers']:
-        if layer.get('hidden') or not layer.get('frames'):
+        if layer.get('hidden'):
             continue
-        frames, fps = frame_plan(layer['frames'], layer.get('video_fps', 12), fps_limit)
+        motion = F.particle_mode(layer)
+        if motion != 'static':
+            indices, fps = frame_plan(F.particle_frames(layer), F.PARTICLE_FPS, fps_limit)
+            frames = []
+            for sample, index in enumerate(indices):
+                checkpoint()
+                frame = (F.particle_image(layer, sample / fps) if motion == 'loop'
+                         else F.particle_frame(layer, index))
+                frames.append(frame)
+            layer['texture_playback'] = 'state' if motion == 'gesture' else 'loop'
+        elif layer.get('frames'):
+            frames, fps = frame_plan(layer['frames'], layer.get('video_fps', 12), fps_limit)
+        else:
+            continue
         if scale != 1:
-            frames = [resize_texture(frame, scale) for frame in frames]
+            resized = []
+            for frame in frames:
+                checkpoint()
+                resized.append(resize_texture(frame, scale))
+            frames = resized
             # Effect radii are specified in texture pixels.
             effects = layer.get('effects')
             if effects:
