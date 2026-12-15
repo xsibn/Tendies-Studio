@@ -1,3 +1,10 @@
+# 9.1 Stable
+
+- Select a video range and an iPhone crop before import. Click a detail to track it forward and backward through the clip.
+- Compress PNG frames losslessly. Scrub to check framing before importing, especially around cuts and occlusions.
+- Compare photo masks before and after adjusting strength and edge softness.
+- Updated workspace controls and keyboard shortcuts.
+
 # 9.0 Stable
 
 - Motion Studio adds perspective, animation, lighting and lock screen effects with preview and multiselection.

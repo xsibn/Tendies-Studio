@@ -543,7 +543,7 @@ class Studio(QMainWindow):
     ffmpeg_path=staticmethod(ffmpeg_path)
     def __init__(self):
         super().__init__();self.p=fresh();self.sel=-1;self.t=0;self.preview=True;self.view_only=False;self.history=[];self.future=[];self.jobs=queue.Queue();self.busy=False;self.last_export='';self.pen_points=None;self.layer_icons={};self.selected_folder=None;self.open_folder=None
-        self.setWindowTitle('Tendies Studio 9.1 Preview 3 • Motion Studio')
+        self.setWindowTitle('Tendies Studio 9.1 Stable • Motion Studio')
         self.resize(1280, 800)
         self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
                             QMainWindow.DockOption.AllowNestedDocks)
@@ -1008,7 +1008,7 @@ class Studio(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:self.error('File not found: '+name)
     def about_release(self):
-        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.1 Preview 3 • Motion Studio');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
+        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.1 Stable • Motion Studio');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
     def init_assets(self):
         self.asset_dock, layout = self.workspace_dock('assetsDock', 'Ресурсы', Qt.DockWidgetArea.LeftDockWidgetArea)
         self.asset_list = ResourceList(self)
