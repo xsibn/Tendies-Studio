@@ -85,7 +85,7 @@ def export(project,path,template=ASSETS/'template.tendies',prune=True,native=Fal
   for tr in root.find(tag('stateTransitions')): tr.find(tag('elements')).clear()
   for l in project['layers']:
    checkpoint()
-   if l['group']!=group: continue
+   if l['group']!=group or l.get('is_null'): continue
    ident=l['id']; asset='assets/img_'+ident+'.png'; files[prefix+asset]=base64.b64decode(l['image']); x,y,s,o=caml_pose(l,pose5(l,l['poses']['Home' if native else 'Lock']))[:4]
    layer=ET.SubElement(subs,tag('CALayer'),dict(id=ident,name=l['name'],bounds=f'0 0 {l["w"]*s:.5f} {l["h"]*s:.5f}',position=f'{x} {y}',opacity=str(o),contentsGravity='resize',masksToBounds='1',cornerRadius='0'))
    ET.SubElement(ET.SubElement(layer,tag('contents')),tag('CGImage'),src=asset)
@@ -114,7 +114,7 @@ def export(project,path,template=ASSETS/'template.tendies',prune=True,native=Fal
     if tr.get("fromState") in ("Lock","Home") or tr.get("toState") in ("Lock","Home"):root.find(tag("stateTransitions")).remove(tr)
   elif prune:prune_constant_springs(tree)
   files[main]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
- has_clock_depth=any(l['group']==CLOCK_DEPTH_GROUP and not l.get('hidden') for l in project['layers'])
+ has_clock_depth=any(l['group']==CLOCK_DEPTH_GROUP and not l.get('hidden') and not l.get('is_null') for l in project['layers'])
  for n in list(files):
   if n.endswith('/Wallpaper.plist'):
    p=plistlib.loads(files[n])
@@ -156,9 +156,30 @@ def export(project,path,template=ASSETS/'template.tendies',prune=True,native=Fal
 import bisect, functools, tempfile, threading, queue
 from PIL import ImageDraw, ImageFont
 
-@functools.lru_cache(maxsize=8)
+# Bound both the encoded keys and decoded surfaces, including large 4K sources.
+_DECODE_LIMIT=12*1024**2
+_decoded={}
+_decode_lock=threading.Lock()
+_decode_cost=0
+
 def decode(data):
- return Image.open(io.BytesIO(base64.b64decode(data))).convert('RGBA')
+ global _decode_cost
+ with _decode_lock:
+  if data in _decoded:
+   entry=_decoded.pop(data)
+   _decoded[data]=entry
+   return entry[0]
+ with Image.open(io.BytesIO(base64.b64decode(data))) as source:
+  image=source.convert('RGBA')
+ cost=image.width*image.height*4+len(data)
+ if cost<=_DECODE_LIMIT:
+  with _decode_lock:
+   if data in _decoded:return _decoded[data][0]
+   while _decoded and (_decode_cost+cost>_DECODE_LIMIT or len(_decoded)>=8):
+    _decode_cost-=_decoded.pop(next(iter(_decoded)))[1]
+   _decoded[data]=(image,cost)
+   _decode_cost+=cost
+ return image
 
 def normalize_rotation(layer):
  angle=layer.pop('rotation',0)
@@ -191,7 +212,7 @@ def caml_rotation(layer):
 def stable_project(p):
  p=copy.deepcopy(p)
  for l in p['layers']:
-  if l.get('hidden'): continue
+  if l.get('hidden') or l.get('is_null'): continue
   if caml_rotation(l):normalize_rotation(l);continue
   angle=pose5(l,l['poses']['Lock'])[4]
   if angle:
@@ -199,7 +220,7 @@ def stable_project(p):
   l.pop('rotation',None)
   for v in list(l['poses'].values())+[v for keys in l.get('keys',{}).values() for v in keys.values()]:
    if len(v)==5:v[4]=0
- p['layers']=[l for l in p['layers'] if not l.get('hidden')]
+ p['layers']=[l for l in p['layers'] if not l.get('hidden') and not l.get('is_null')]
  return p
 
 # The original Tendies Maker sample uses two consistent pose families.
@@ -351,7 +372,7 @@ def texture_cost(frame):
 def video_budget(layers):
  count=encoded=rgba=0
  for l in layers:
-  if l.get('hidden'):continue
+  if l.get('hidden') or l.get('is_null'):continue
   frames=l.get('frames') or []
   if len(frames)>VIDEO_MAX_LAYER_FRAMES:raise ValueError('Video limit: 600 frames per layer. Trim or lower FPS.')
   count+=len(frames)
@@ -370,11 +391,16 @@ def export_video(p,path,autoreverse=False,state_driven=False, *, checkpoint=no_c
  """Independent continuous texture animation, experimental on PosterKit.
  Native endpoint geometry is preserved; state mode animates timeOffset.
  """
+ with tempfile.TemporaryDirectory(prefix='tendies-video-') as tmp:
+  _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,Path(tmp))
+
+
+def _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,spool):
  import effects as F
  import hashlib
  p=copy.deepcopy(p);p['manual_ios_states']=False
  sync_ios_inplace(p);tracks={};video_budget(p['layers'])
- texture_files = texture_files or {}
+ texture_files = dict(texture_files or {})
  # These paths are created by the exporter, never read from a project.
  if texture_files:
   if any(l.get('frames') for l in p['layers']):
@@ -390,9 +416,10 @@ def export_video(p,path,autoreverse=False,state_driven=False, *, checkpoint=no_c
     with Image.open(file) as im:rgba+=im.width*im.height*4
     if total>VIDEO_MAX_TOTAL_FRAMES or encoded>VIDEO_MAX_PNG_BYTES or rgba>VIDEO_MAX_RGBA_BYTES:
      raise ValueError('Motion: lower resolution or FPS')
+ encoded=rgba=0
  for l in p['layers']:
   checkpoint()
-  if l.get('hidden'):continue
+  if l.get('hidden') or l.get('is_null'):continue
   if l['id'] in texture_files:
    tracks[l['id']]=(texture_files[l['id']],l['video_fps'],'state' if state_driven else 'loop')
    continue
@@ -405,17 +432,27 @@ def export_video(p,path,autoreverse=False,state_driven=False, *, checkpoint=no_c
   # geometry adjustment performed by stable_project on the first frame.
   angle=pose5(l,l['poses']['Lock'])[4] if not caml_rotation(l) else 0
   rendered=[]
-  for frame in frames:
+  for i,frame in enumerate(frames):
    checkpoint()
-   rendered.append(F.layer_image(l,frame))
-  l['image']=rendered[0]
-  if angle:
-   for i, frame in enumerate(rendered):
-    checkpoint()
-    rendered[i]=base64.b64encode(png(decode(frame).rotate(angle,Image.Resampling.BICUBIC,expand=True))).decode()
+   processed=F.layer_image(l,frame,cache=False)
+   if not i:l['image']=processed
+   if angle:
+    processed=base64.b64encode(png(decode(processed).rotate(angle,Image.Resampling.BICUBIC,expand=True))).decode()
+   cost,pixels=texture_cost(processed)
+   encoded+=cost
+   rgba+=pixels
+   if encoded>VIDEO_MAX_PNG_BYTES or rgba>VIDEO_MAX_RGBA_BYTES:
+    raise ValueError('Video texture budget exceeded. Trim or lower resolution/FPS.')
+   # Keep original frames by reference. Spool derived textures instead of
+   # retaining a second encoded sequence until the ZIP is complete.
+   if processed is frame:
+    rendered.append(frame)
+   else:
+    file=spool/f'{len(tracks)}-{i}.png'
+    file.write_bytes(base64.b64decode(processed))
+    rendered.append(file)
   mode=l.get('texture_playback') or ('state' if state_driven else 'pingpong' if autoreverse else 'loop')
   tracks[l['id']]=(rendered,fps,mode)
- if not texture_files:video_budget([{'frames':frames} for frames,_,_ in tracks.values()])
  with tempfile.TemporaryDirectory() as d:
   f=Path(d)/'base.tendies';export(stable_project(p),f,native=True,checkpoint=checkpoint)
   with zipfile.ZipFile(f) as z:files={n:z.read(n) for n in z.namelist()}
@@ -430,15 +467,16 @@ def export_video(p,path,autoreverse=False,state_driven=False, *, checkpoint=no_c
     for i,frame in enumerate(frames):
      checkpoint()
      # Keep repeated samples in the CAML timeline, store their PNG only once.
-     if ident in texture_files:
+     disk=isinstance(frame,Path)
+     if disk:
       with frame.open('rb') as handle:
-       digest=hashlib.sha256(handle.read()).digest()
+       digest=hashlib.file_digest(handle,'sha256').digest() if hasattr(hashlib,'file_digest') else hashlib.sha256(handle.read()).digest()
      else:
       digest=hashlib.sha256(frame.encode('ascii') if isinstance(frame,str) else frame).digest()
      if digest not in seen:
       asset=f'assets/video_{ident}_{i:04d}.png'
       seen[digest]=asset
-      files[prefix+asset]=(ident in texture_files,frame)
+      files[prefix+asset]=(disk,frame)
      paths.append(seen[digest])
     contents=layer.find(tag('contents'))
     for old in contents.iter(tag('CGImage')):files.pop(prefix+old.get('src'),None)

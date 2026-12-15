@@ -10,6 +10,7 @@ import layer_groups as LG
 from image_motion import spun_pose
 import effects as F
 import devices as D
+from virtual_camera import project_pose as camera_pose, active as camera_active
 from motion_curve import ease
 PROPS=('x','y','scale','opacity','rotation')
 DEFAULTS={'blur':0,'brightness':1,'contrast':1,'saturation':1,'glow':0,'feather':0}
@@ -21,15 +22,11 @@ def effects_at(l,t):
             if a<=t<=b:out[prop]=pts[a]+(pts[b]-pts[a])*(t-a)/(b-a);break
     return out
 
-def camera_pose(p,l,pose,t):
-    x,y,z,o,r=pose; w,h=D.size(p); c=p.get('camera',{}); depth=l.get('depth',0); dx=c.get('x',0)*t;dy=c.get('y',0)*t; zoom=max(.05,1+c.get('zoom',0)*t*(1+depth))
-    return [(x-w/2)*zoom+w/2-dx*(1+depth),(y-h/2)*zoom+h/2-dy*(1+depth),z*zoom,o,r]
-
 def frame_image(l,t,duration):
     data=l['image']; frames=l.get('frames',[])
     if frames:data=frames[E.video_frame_index(len(frames),t)]
     if l.get('particles'):data=F.particle_at(l,t*duration,t)
-    local=dict(l,effects=effects_at(l,t));return F.layer_image(local,data)
+    local=dict(l,effects=effects_at(l,t));return F.layer_image(local,data,cache=not frames and not l.get("effect_keys"))
 
 def render_frame(p,t,a='Lock',b='Home',resolution=None):
     w,h,pw,ph,_=D.spec(p);pw,ph=resolution or (pw,ph);sx,sy=pw/w,ph/h
@@ -38,7 +35,7 @@ def render_frame(p,t,a='Lock',b='Home',resolution=None):
     im=Image.new('RGBA',(pw,ph),p['bg'])
     for group in E.GROUPS:
         for l in p['layers']:
-            if l['group']!=group or l.get('hidden'):continue
+            if l['group']!=group or l.get('hidden') or l.get('is_null'):continue
             x,y,z,o,r=spun_pose(l,camera_pose(p,l,LG.world_pose(p,l,a,b,t),t),t*p['duration'])
             if o<=0:continue
             src=E.decode(frame_image(l,t,p['duration']))
@@ -77,7 +74,10 @@ def compatibility(p):
     notes=[]
     if any(l.get('frames') for l in p['layers']):notes.append(tr('Видео: стабильный .tendies содержит первый кадр; покадровый экспорт экспериментальный.'))
     if any(l.get('particles') or l.get('effect_keys') for l in p['layers']):notes.append(tr('Частицы и анимированные эффекты: динамика доступна в MP4; .tendies — статический слой.'))
-    if p.get('camera'):notes.append(tr('Камера: MP4 и экспериментальный покадровый .tendies; обычный экспорт не включает её.'))
+    if camera_active(p):
+        from motion_ui import tx
+        notes.append(tx('Камера доступна в Motion и MP4. Native iOS и Advanced CAML не передают движение камеры.',
+                        'Use Motion or MP4 for camera effects. Native iOS and Advanced CAML omit camera motion.'))
     if any(l.get('curves') or l.get('keys') or E.dynamic_rotation(l) for l in p['layers']):notes.append(tr('Кривые и ключи CAML требуют проверки на iPhone.'))
     if p.get('device',D.DEFAULT)!=D.DEFAULT:notes.append(tr('Выбранная модель iPhone требует проверки на устройстве.'))
     return notes

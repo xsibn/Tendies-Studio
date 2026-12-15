@@ -191,8 +191,13 @@ class MotionDialog(QDialog):
             for key in self.changed:
                 m.pop(key,None)
                 if key=='parent':
-                    if self.parent_box.currentData():
-                        m[key] = self.parent_box.currentData()
+                    parent = next((v for v in self.w.p['layers'] if v['id']==self.parent_box.currentData()),None)
+                    temp = dict(self.w.p['layers'][i])
+                    M.bind(self.w.p,temp,parent,self.w.motion_time())
+                    for field in ('parent','binding','bind_offset'):
+                        m.pop(field,None)
+                        if field in temp.get('motion',{}):
+                            m[field] = temp['motion'][field]
                 elif key in self.controls:
                     control,scale,default = self.controls[key]
                     if control.value()/scale != default:
@@ -295,7 +300,8 @@ def tools(w,menu):
     def copy_motion():
         w.motion_clip = copy.deepcopy({k:w.layer()[k] for k in
             ('motion','keys','poses','ease','bezier','curves','spin_rpm','effect_keys') if k in w.layer()})
-        w.motion_clip.get('motion',{}).pop('parent',None)
+        for field in ('parent','binding','bind_offset'):
+            w.motion_clip.get('motion',{}).pop(field,None)
 
     def paste(l,_):
         src = copy.deepcopy(w.motion_clip)
@@ -304,12 +310,12 @@ def tools(w,menu):
         for v in list(src['poses'].values())+[v for seq in src.get('keys',{}).values() for v in seq.values()]:
             v[0] += delta[0]
             v[1] += delta[1]
-        parent = l.get('motion',{}).get('parent')
+        links = {k:v for k,v in l.get('motion',{}).items() if k in ('parent','binding','bind_offset')}
         for k in ('motion','keys','ease','bezier','curves','spin_rpm','effect_keys'):
             l.pop(k,None)
         l.update(src)
-        if parent:
-            l.setdefault('motion',{})['parent'] = parent
+        if links:
+            l.setdefault('motion',{}).update(links)
 
     def randomize(l,_):
         m = l.setdefault('motion',{})

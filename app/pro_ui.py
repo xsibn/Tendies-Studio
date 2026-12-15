@@ -28,7 +28,7 @@ class Dual(QWidget):
                 if group==E.CLOCK_DEPTH_GROUP and state=='Lock' and self.w.clock.isChecked():
                     p.setPen(QColor('white'));p.setFont(QFont('Sans Serif',48,QFont.Weight.Bold));p.drawText(QRectF(0,70,pw,95),Qt.AlignmentFlag.AlignCenter,'09:41')
                 for _,l in M.ordered(self.w.p,group,i):
-                    if l.get('motion') or self.w.p.get('camera_shake'):
+                    if M.active(self.w.p):
                         MU.draw_sprites(p,self.w.p,l,'Lock','Home',i,s,True,True,i*self.w.p['duration'])
                         continue
                     data=F.layer_image(l,F.particle_image(l) if l.get('particles') else None);key=hash(data);pix=self.cache.get(key)

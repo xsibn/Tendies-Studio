@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="72" height="72" alt="Tendies Studio icon">
 </p>
 
-<h1 align="center">Tendies Studio 9.1 Stable</h1>
+<h1 align="center">Tendies Studio 9.2 Stable</h1>
 
 <p align="center">
   A desktop editor for animated iPhone wallpapers.<br>
@@ -15,7 +15,7 @@
   · <a href="docs/QUICKSTART_RU.md">Инструкция на русском</a>
 </p>
 
-**New in 9.1** · Select a video segment, crop it to the iPhone screen and track a moving subject. Fine-tune photo masks with a before/after preview. [Release notes](docs/CHANGELOG.md)
+**New in 9.2 — Alive** · Link layers to null objects, animate a camera with parallax and focus, and deform still images with Puppet Tool. [Release notes](docs/CHANGELOG.md)
 
 ![Tendies Studio 8.0 with the Night Orbit demo open in the canvas, layers and properties beside it, and motion keyframes on the timeline](docs/workspace.png)
 

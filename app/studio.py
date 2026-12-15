@@ -11,6 +11,9 @@ from PyQt6.QtWidgets import *
 import engine as E
 import motion as M
 import motion_ui as MU
+import parent_ui as Parenting
+import puppet_ui
+import puppet
 import layer_groups as LG
 from image_motion import anchor_offset, retain_anchor, spun_pose, supports_spin, spin_rpm
 import devices as D
@@ -206,11 +209,11 @@ class Canvas(QWidget):
         for group in E.GROUPS:
             if group==E.CLOCK_DEPTH_GROUP and self.w.clock.isChecked() and ((self.w.b.currentText() if self.w.preview and self.w.t>=.5 else self.w.a.currentText() if self.w.preview else self.w.state.currentText()) in ('Lock','Locked','Sleep')):
                 p.setPen(QColor('white'));p.setFont(QFont('Sans Serif',48,QFont.Weight.Bold));p.drawText(QRectF(pad_x,pad_y+70,phone_w,95),Qt.AlignmentFlag.AlignCenter,'09:41')
-            for i,l in M.ordered(self.w.p,group,progress):
+            for i,l in M.ordered(self.w.p,group,progress,editor=not self.w.view_only):
                 if l['group']!=group or l.get('hidden') or not self.w.in_composition(l):continue
                 a,b,z,o,rot=self.w.display_pose(l);data=l['image'];frames=l.get('frames',[])
                 if self.w.view_only:a,b,z,o,rot=P.camera_pose(self.w.p,l,[a,b,z,o,rot],self.w.t)
-                custom = bool(l.get('motion') or self.w.p.get('camera_shake'))
+                custom = bool((self.w.view_only and M.active(self.w.p)) or l.get('is_null') or l.get('motion') or self.w.p.get('camera_shake'))
                 if custom:
                     p.save()
                     p.translate(pad_x,pad_y)
@@ -246,6 +249,7 @@ class Canvas(QWidget):
                         p.drawLine(QPointF(-10/s,0),QPointF(10/s,0))
                         p.drawLine(QPointF(0,-10/s),QPointF(0,10/s))
                 p.restore()
+        Parenting.guides(self,p,pad_x,pad_y)
         selected = self.w.selected_folder
         if selected and not self.w.view_only:
             group = self.w.transform_target()
@@ -310,6 +314,16 @@ class Canvas(QWidget):
     def hit_layer(self,pos):
         if not hasattr(self,'area') or (not self.w.show_overscan.isChecked() and not self.area.contains(pos)):return -1
         point=QPointF((pos.x()-self.area.x())/self.s,(pos.y()-self.area.y())/self.s)
+        for i in reversed(range(len(self.w.p['layers']))):
+            layer=self.w.p['layers'][i]
+            if layer.get('is_null') and not layer.get('hidden') and self.w.in_composition(layer):
+                x,y,z,_,angle=self.w.display_pose(layer)
+                tr=QTransform()
+                tr.translate(x,self.w.screen_size()[1]-y)
+                tr.rotate(-angle)
+                local=tr.inverted()[0].map(point)
+                if max(abs(local.x()),abs(local.y()))<=max(8/self.s,layer['w']*z/2):
+                    return i
         for group in reversed(E.GROUPS):
             for i,l in reversed(M.ordered(self.w.p,group,self.w.motion_time()[2])):
                 if l['group']!=group or l.get('hidden') or not self.w.in_composition(l):continue
@@ -417,8 +431,21 @@ class Canvas(QWidget):
             retain_anchor(self.w.layer(),before,pose)
             self.w.fields();self.w.track.update();self.update()
         elif self.mode=='layer' and self.w.transform_target():
-            v=self.w.edit_pose();self.raw_pose[0]+=d.x()/self.s;self.raw_pose[1]-=d.y()/self.s;v[:2]=self.raw_pose[:2]
-            if self.w.snap.isChecked() and not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            v=self.w.edit_pose()
+            child=self.w.layer()
+            parent=M.parent_of(self.w.p,child) if child else None
+            dx,dy=d.x()/self.s,-d.y()/self.s
+            if parent:
+                elapsed=self.spin_elapsed(child)
+                current=M.pose(self.w.p,parent,*self.w.motion_time(),False,elapsed)
+                _,tr=M.link_transform(parent,spun_pose(parent,current,elapsed),child['motion'])
+                angle=math.radians(-tr[4])
+                c,s=math.cos(angle)/tr[2],math.sin(angle)/tr[2]
+                dx,dy=c*dx-s*dy,s*dx+c*dy
+            self.raw_pose[0]+=dx
+            self.raw_pose[1]+=dy
+            v[:2]=self.raw_pose[:2]
+            if not parent and self.w.snap.isChecked() and not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
                 l=self.w.transform_target();hx,hy=MU.extents(l,v)
                 for axis,limit,half in [(0,self.w.screen_size()[0],hx),(1,self.w.screen_size()[1],hy)]:
                     targets=[0,limit/2,limit,half,limit-half]
@@ -543,7 +570,7 @@ class Studio(QMainWindow):
     ffmpeg_path=staticmethod(ffmpeg_path)
     def __init__(self):
         super().__init__();self.p=fresh();self.sel=-1;self.t=0;self.preview=True;self.view_only=False;self.history=[];self.future=[];self.jobs=queue.Queue();self.busy=False;self.last_export='';self.pen_points=None;self.layer_icons={};self.selected_folder=None;self.open_folder=None
-        self.setWindowTitle('Tendies Studio 9.1 Stable • Motion Studio')
+        self.setWindowTitle('Tendies Studio 9.2 Stable • Alive')
         self.resize(1280, 800)
         self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
                             QMainWindow.DockOption.AllowNestedDocks)
@@ -614,6 +641,12 @@ class Studio(QMainWindow):
         project_bar.addWidget(spacer)
         self.search_button=QPushButton()
         project_bar.addWidget(self.search_button)
+        self.puppet_action=project_bar.addAction('Puppet',lambda:puppet_ui.open_editor(self))
+        self.puppet_action.setShortcut(QKeySequence('F8'))
+        self.puppet_action.setToolTip(MU.tx('Деформация изображения (F8)','Puppet Tool (F8)'))
+        self.camera_action=project_bar.addAction(MU.tx('Камера','Camera'),lambda:PU.camera(self))
+        self.camera_action.setShortcut(QKeySequence('F7'))
+        self.camera_action.setToolTip(MU.tx('Камера и фокус (F7)','Camera and focus (F7)'))
         phone = project_bar.addAction('iPhone', self.phone_preview)
         phone.setToolTip(tr('Интерактивный предпросмотр iPhone (F6)'))
         export = project_bar.addAction(tr('Экспорт .tendies'), self.export)
@@ -624,6 +657,7 @@ class Studio(QMainWindow):
         self.layers = LayerList(self)
         self.layers.setIconSize(QSize(26, 26))
         self.layers.setMinimumWidth(124)
+        Parenting.install(self,layers_layout)
         layers_layout.addWidget(self.layers, 1)
         self.layers.currentItemChanged.connect(self.select_layer_item)
         self.layers.itemExpanded.connect(self.layer_folder_expanded)
@@ -772,6 +806,7 @@ class Studio(QMainWindow):
                                        'Effects, timing and parent. Right-click a layer → Motion for tools.'))
         self.spin_button = self.btn(form,tr('Анимация изображения'),self.edit_image_spin)
         motion_button.setObjectName('motionLaunch')
+        self.puppet_button=self.btn(form,'Puppet Tool · F8',lambda:puppet_ui.open_editor(self))
         self.btn(form,tr('График'),self.graph)
         self.btn(form,tr('Копировать позу'),self.copy_pose)
         self.media_section,form=self.property_section(sections,MU.tx('Изображение и эффекты','Media and effects'),False)
@@ -1008,7 +1043,7 @@ class Studio(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:self.error('File not found: '+name)
     def about_release(self):
-        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.1 Stable • Motion Studio');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
+        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.2 Stable • Alive');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
     def init_assets(self):
         self.asset_dock, layout = self.workspace_dock('assetsDock', 'Ресурсы', Qt.DockWidgetArea.LeftDockWidgetArea)
         self.asset_list = ResourceList(self)
@@ -1093,6 +1128,7 @@ class Studio(QMainWindow):
             MU.end_path(self.canvas,False)
         self.view_only=bool(index);self.pen_points=None;self.canvas.last=None;self.canvas.mode=None
         self.timer.stop();self.preview=self.view_only or self.preview;self.canvas.fit_view()
+        self.camera_action.setEnabled(not self.view_only)
         for w in self.edit_controls+self.edit_buttons:w.setEnabled(not self.view_only)
 
         self.fields();self.canvas.update();self.track.update()
@@ -1114,6 +1150,10 @@ class Studio(QMainWindow):
         else:
             self.layers.setCurrentItem(item)
         indices = self.layers.selected_layers()
+        menu.addAction(MU.tx('Привязка слоя…','Parent layer…'),lambda:Parenting.settings(self))
+        if self.layer() and M.parent_of(self.p,self.layer()):
+            menu.addAction(MU.tx('Отвязать','Unparent'),lambda:Parenting.apply(self,None))
+        if puppet.supported(self.layer()):menu.addAction('Puppet Tool · F8',lambda:puppet_ui.open_editor(self))
         MU.tools(self,menu.addMenu('Motion'))
         if len(indices) >= 2 and self.open_folder is None:
             menu.addAction(tr('Сгруппировать'),self.group_layers)
@@ -1125,6 +1165,12 @@ class Studio(QMainWindow):
             if any(self.p['layers'][i].get('folder_id') for i in indices):
                 menu.addAction(tr('Убрать из группы'),lambda:self.set_layer_folder(indices,None))
             menu.addSeparator()
+        if self.layer() and self.layer().get('is_null'):
+            menu.addAction(tr('Дублировать'),self.duplicate)
+            menu.addAction(tr('Скрыть / показать'),self.hide)
+            menu.addAction(tr('Удалить'),self.delete)
+            menu.exec(self.layers.viewport().mapToGlobal(pos))
+            return
         for text,fn in [(tr('Автомаска'),lambda:PU.ai(self)),(tr('Восстановить оригинал'),self.restore_mask_image),(tr('Дублировать'),self.duplicate),(tr('Скрыть / показать'),self.hide),(tr('Эффекты'),self.edit_effects),(tr('Удалить'),self.delete)]:menu.addAction(text,fn)
         if self.layer() and self.layer().get('frames'):menu.addAction(tr('Монтаж видео'),self.edit_video)
         elif self.layer() and self.layer().get('particles'):
@@ -1155,7 +1201,7 @@ class Studio(QMainWindow):
     def edit_photo(self):
         if self.busy or self.view_only:return
         l=self.layer()
-        if not l or l.get('frames') or l.get('particles'):return self.error(tr('Выбери слой изображения'))
+        if not l or l.get('is_null') or l.get('frames') or l.get('particles'):return self.error(tr('Выбери слой изображения'))
         self.timer.stop()
         try:
             d=PhotoDialog(self,l)
@@ -1291,6 +1337,10 @@ class Studio(QMainWindow):
                 item.setText(0,'◇ '+item.text(0))
             item.setData(0, LayerList.role, index)
             item.setToolTip(0,f"{layer['name']} · {layer['group']}")
+            parent=M.parent_of(self.p,layer)
+            if parent:
+                item.setText(0,item.text(0)+'  → '+parent['name'])
+                item.setToolTip(0,item.toolTip(0)+'  → '+parent['name'])
             self.layers.items[index] = item
             frames = layer.get('frames')
             source = layer.get('image') or (frames[0] if frames else None)
@@ -1418,6 +1468,11 @@ class Studio(QMainWindow):
         if not indices or self.busy or self.view_only:
             return
         self.checkpoint()
+        moved={self.p['layers'][i]['id'] for i in indices}
+        for child in self.p['layers']:
+            parent=M.parent_of(self.p,child)
+            if parent and (child['id'] in moved)!=(parent['id'] in moved) and child.get('folder_id')!=folder_id:
+                M.bind(self.p,child,None,self.motion_time(),elapsed=self.canvas.spin_elapsed(child))
         if name is not None:
             self.p.setdefault('layer_folders',{})[folder_id] = {'name':name}
         for index in indices:
@@ -1480,7 +1535,7 @@ class Studio(QMainWindow):
 
     def display_pose(self,layer,elapsed=None):
         if layer.get('motion') or self.p.get('camera_shake'):
-            pose = M.pose(self.p,layer,*self.motion_time(),self.open_folder is None)
+            pose = M.pose(self.p,layer,*self.motion_time(),self.open_folder is None,self.canvas.spin_elapsed(layer) if elapsed is None else elapsed)
             return spun_pose(layer,pose,self.canvas.spin_elapsed(layer) if elapsed is None else elapsed)
         pose = E.pose5(layer,self.pose(layer))
         group = LG.parent(self.p,layer) if self.open_folder is None else None
@@ -1515,13 +1570,17 @@ class Studio(QMainWindow):
     def fields(self):
         self.sync_states()
         l=self.layer()
+        self.whip.setEnabled(bool(l))
+        self.parent_button.setEnabled(bool(l))
         self.layer_properties.setVisible(bool(l))
         for section in self.layer_sections:section.setVisible(bool(l))
         target = self.transform_target()
         self.transform_properties.setVisible(bool(target))
         self.video_button.setVisible(bool(l and l.get('frames')))
-        self.photo_button.setVisible(bool(l and not l.get('frames') and not l.get('particles')))
-        self.mask_button.setVisible(bool(l and not l.get('particles')))
+        self.puppet_button.setVisible(puppet.supported(l))
+        self.puppet_action.setEnabled(puppet.supported(l) and not self.view_only)
+        self.photo_button.setVisible(bool(l and not l.get("is_null") and not l.get('frames') and not l.get('particles')))
+        self.mask_button.setVisible(bool(l and not l.get("is_null") and not l.get('particles')))
         self.mask_button.setText(tr('Автомаска видео') if l and l.get('frames') else tr('Автомаска'))
         self.key_button.setEnabled(bool(target) and not self.view_only)
         self.time_label.setText(f"{self.t * self.p['duration']:.2f} s")
@@ -1667,7 +1726,15 @@ class Studio(QMainWindow):
     def hide(self):
         if self.layer():self.checkpoint();self.layer()['hidden']=not self.layer().get('hidden',False);self.refresh()
     def delete(self):
-        if self.layer():self.checkpoint();self.p['layers'].pop(self.sel);self.remove_empty_layer_folders();self.sel=min(self.sel,len(self.p['layers'])-1);self.refresh()
+        if not self.layer() or self.busy or self.view_only:return
+        self.checkpoint()
+        for child in self.p['layers']:
+            if M.parent_of(self.p,child) is self.layer():
+                M.bind(self.p,child,None,self.motion_time(),elapsed=self.canvas.spin_elapsed(child))
+        self.p['layers'].pop(self.sel)
+        self.remove_empty_layer_folders()
+        self.sel=min(self.sel,len(self.p['layers'])-1)
+        self.refresh()
     def move(self,d):
         if self.layer() and 0<=self.sel+d<len(self.p['layers']):self.checkpoint();a=self.p['layers'];i=self.sel;a[i],a[i+d]=a[i+d],a[i];self.sel+=d;self.refresh()
     def bg(self):
@@ -1936,4 +2003,4 @@ class Studio(QMainWindow):
             except OSError as e:self.error(e)
 
 if __name__=='__main__':
-    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.1');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())
+    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.2');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())

@@ -90,15 +90,14 @@ def effect(w):
     v,ok=QInputDialog.getDouble(w,tr('Ключ эффекта'),f'{k} @ {w.t*w.p["duration"]:.2f}s',P.effects_at(l,w.t).get(k,P.DEFAULTS[k]),0,3 if k in ('brightness','contrast','saturation') else 80,2)
     if ok:w.checkpoint();l.setdefault('effect_keys',{}).setdefault(k,{})[str(w.t)]=v;w.refresh()
 def camera(w):
-    if w.view_only:return
-    d=QDialog(w);d.setWindowTitle(tr('Камера / псевдо-3D'));f=QFormLayout(d);vs={};l=w.layer()
-    for k,label,lo,hi in [('x',tr('Сдвиг X'),-5000,5000),('y',tr('Сдвиг Y'),-5000,5000),('zoom',tr('Приближение (дельта)'),-.9,5),('depth',tr('Глубина выбранного слоя'),-.9,5)]:
-        v=QDoubleSpinBox();v.setRange(lo,hi);v.setDecimals(2);v.setValue(l.get('depth',0) if k=='depth' and l else w.p.get('camera',{}).get(k,0));f.addRow(label,v);vs[k]=v
-    buttons(d,f)
-    if d.exec():
-        w.checkpoint();w.p['camera']={k:vs[k].value() for k in ('x','y','zoom')}
-        if l:l['depth']=vs['depth'].value()
-        w.refresh()
+    from camera_ui import CameraDialog
+    if w.view_only or w.busy:return
+    w.timer.stop()
+    dialog=CameraDialog(w)
+    if dialog.exec():
+        dialog.commit()
+    dialog.deleteLater()
+
 def resources(w):
     d=QDialog(w);d.setWindowTitle(tr('Ресурсы проекта'));d.resize(520,440);f=QVBoxLayout(d);lst=QListWidget();f.addWidget(lst)
     for l in w.p['layers']:
@@ -126,6 +125,7 @@ def presets(w):
         w.checkpoint();l.update(copy.deepcopy(db[k]));w.refresh()
 def ai(w):
     l=w.layer()
+    if l and l.get('is_null'):return
     if not l or w.busy or w.view_only or l.get('particles'):return
     if l.get('frames'):
         project, ident, current = w.p, l['id'], l['frames']

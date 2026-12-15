@@ -6,24 +6,27 @@ from job_control import no_cancel
 
 @functools.lru_cache(maxsize=24)
 def render(data, blur=0, brightness=1, contrast=1, saturation=1, glow=0, mask=(), feather=0, invert=False):
-    im=E.decode(data).copy(); alpha=im.getchannel('A'); rgb=im.convert('RGB')
+    im=E.decode(data); alpha=im.getchannel('A'); rgb=im.convert('RGB')
     for cls,v in [(ImageEnhance.Brightness,brightness),(ImageEnhance.Contrast,contrast),(ImageEnhance.Color,saturation)]:
         if v!=1:rgb=cls(rgb).enhance(v)
     im=rgb.convert('RGBA');im.putalpha(alpha)
+    del rgb
     if mask:
         m=Image.new('L',im.size);ImageDraw.Draw(m).polygon([(x*im.width,y*im.height) for x,y in mask],fill=255)
         if feather:m=m.filter(ImageFilter.GaussianBlur(feather))
         if invert:m=ImageChops.invert(m)
         im.putalpha(ImageChops.multiply(alpha,m))
+    del alpha
     if blur:im=im.filter(ImageFilter.GaussianBlur(blur))
     if glow:
         halo=Image.new('RGBA',im.size,(190,166,255,0));halo.putalpha(im.getchannel('A').filter(ImageFilter.GaussianBlur(glow)));im=Image.alpha_composite(halo,im)
     return base64.b64encode(E.png(im)).decode()
 
-def layer_image(l,data=None):
+def layer_image(l,data=None,*,cache=True):
     data=data or l['image'];f=l.get('effects',{});m=l.get('mask',[])
     if not f and not m:return data
-    return render(data, f.get('blur',0),f.get('brightness',1),f.get('contrast',1),f.get('saturation',1),f.get('glow',0),tuple(tuple(p) for p in m),f.get('feather',0),f.get('invert',False))
+    process = render if cache else render.__wrapped__
+    return process(data, f.get('blur',0),f.get('brightness',1),f.get('contrast',1),f.get('saturation',1),f.get('glow',0),tuple(tuple(p) for p in m),f.get('feather',0),f.get('invert',False))
 
 PARTICLE_SIZE = (585, 1266)
 PARTICLE_FPS = 12

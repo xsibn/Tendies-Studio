@@ -1,4 +1,12 @@
-# Tendies Studio 9.1 Stable — Quick start
+# Tendies Studio 9.2 Stable — Quick start
+
+### Animation in 9.2
+
+1. Create a controller with + Null. Select layers and drag ◎ onto the controller in the same composition. Use Parent to choose which properties to inherit.
+2. Press F7 to edit the camera. Set depth per layer and focus at Lock and Home. Increase blur strength to see depth of field. Editing motion or focus between endpoints creates a key.
+3. Select a still image and press F8. Add anchor pins, then drag a position pin at your chosen time. Set amplitude and whole cycles for looping movement.
+4. Export with Motion · Lock ↔ Home or Motion · Loop. Compact export keeps resolution and frame rate. Leave free disk space for temporary files.
+
 1. Run the Windows setup EXE, then open Tendies Studio from Start. Python and FFmpeg are included in the compiled distribution; source builds require dependencies.
 2. Select your iPhone model. Drag multiple images or videos from Explorer into Layers. PNG transparency is supported.
 3. Select a layer and the beginning of the Lock → Home timeline. Move, scale or rotate it, then Apply / Key. Repeat at the end for Home. Play to preview.
@@ -25,7 +33,7 @@ Select one or more layers with Ctrl or Shift and open **Motion Studio** in Prope
 Save the editable .xsibn project. Choose **Motion · Lock ↔ Home** or **Motion · Loop** to bake all layers into textures per depth plane. Video and continuous motion are limited to the composition duration. Start at 12 FPS and 50%, reducing either for memory. Verify playback on iPhone. Legacy export modes omit Motion. MP4 contains no system clock.
 
 
-### Export in 9.1 Stable
+### Export in 9.2 Stable
 
 Motion enables **Trim textures losslessly** by default. The memory estimate uses full frames before trimming. Actual savings depend on motion and transparency. Processing needs temporary disk space for PNGs and may take longer. If seams or misalignment appear on your iPhone, disable trimming and export again at the same FPS and scale. The project remains unchanged.
 

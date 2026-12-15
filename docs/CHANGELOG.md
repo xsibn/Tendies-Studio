@@ -1,3 +1,10 @@
+# 9.2 Stable — Alive
+
+- Link selected layers with the pick whip, set inheritance per channel and animate invisible null controllers.
+- Animate camera movement and focus across layers with F7. Use F8 to animate still artwork with position, anchor and rotation pins.
+- Motion export chooses lossless PNG encodings per frame. Compositing in strips, a bounded image cache and temporary files for transformed frames reduce peak memory on large projects. Allow extra time and disk space for export.
+- Select Motion for these features. Native iOS and Advanced CAML do not reproduce the new animation tools.
+
 # 9.1 Stable
 
 - Select a video range and an iPhone crop before import. Click a detail to track it forward and backward through the clip.

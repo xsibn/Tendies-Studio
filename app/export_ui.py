@@ -181,6 +181,6 @@ class ExportDialog(QDialog):
             notes.append(tr('При видеоэкспорте используются конечные позы и статические эффекты.'))
         if any(LG.authored(folder) for folder in self.project.get('layer_folders',{}).values()):
             notes.append(tr('В видеоэкспорте сохраняются конечные положения группы.'))
-        if self.project.get('camera'):
-            notes.append(tr('Камера не входит в видеоэкспорт.'))
+        if P.camera_active(self.project):
+            notes.append(tx('Для камеры выберите Motion.','Choose Motion for camera effects.'))
         return notes

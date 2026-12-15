@@ -4,6 +4,9 @@ import random
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 import numpy as np
 import engine as E
+import virtual_camera as VC
+import puppet
+import texture_png
 import devices as D
 import layer_groups as LG
 from image_motion import retain_anchor, spun_pose
@@ -12,7 +15,7 @@ TAU = math.tau
 
 
 def active(p):
-    return bool(p.get('camera_shake')) or any(l.get('motion') and not l.get('hidden') for l in p['layers'])
+    return VC.active(p) or bool(p.get('camera_shake')) or any(l.get('motion') and not l.get('hidden') for l in p['layers'])
 
 
 def timing(layer, t):
@@ -85,20 +88,80 @@ def local_pose(p, l, a, b, t):
     return retain_anchor(l, before, v)
 
 
-def pose(p, l, a, b, t, grouped=True):
+CHANNELS = ('position','scale','rotation','opacity')
+
+
+def new_null(project):
+    width,height = D.size(project)
+    number = 1
+    names = {layer['name'] for layer in project['layers']}
+    while f'Null {number}' in names:
+        number += 1
+    layer = E.make_layer(E.png(Image.new('RGBA',(1,1))), f'Null {number}', (width,height))
+    layer.update(is_null=True, w=56, h=56, label_color='#f29b77',
+                 poses={k:[width/2,height/2,1.,1.,0.] for k in E.STATES})
+    return layer
+
+
+def link_transform(parent, current, motion):
+    # Older projects used Lock as a pivot and inherited absolute opacity.
+    binding = motion.get('binding')
+    if not binding:
+        ref = E.pose5(parent,parent['poses']['Lock'])
+        return ref[:2], [*current[:2],current[2]/max(.001,ref[2]),current[3],current[4]-ref[4]]
+    ref = binding['reference']
+    flags = binding['channels']
+    xy = current[:2] if 'position' in flags else ref[:2]
+    scale = current[2]/max(.001,ref[2]) if 'scale' in flags else 1
+    angle = current[4]-ref[4] if 'rotation' in flags else 0
+    # A fully transparent parent cannot be a divisor. Keep the bind frame visible.
+    opacity = current[3]/ref[3] if 'opacity' in flags and ref[3] else 1
+    return ref[:2], [*xy,scale,opacity,angle]
+
+
+def bind(project, child, parent, time, channels=CHANNELS, elapsed=None):
+    if parent is not None and (child.get('folder_id') != parent.get('folder_id')
+            or not can_link(project,child,parent)):
+        raise ValueError('Parent must be in the same composition and cannot form a cycle')
+    before = pose(project,child,*time,False,elapsed)
+    m = dict(child.get('motion',{}))
+    for key in ('parent','binding','bind_offset'):
+        m.pop(key,None)
+    if parent is not None:
+        reference = pose(project,parent,*time,False,elapsed)
+        reference = spun_pose(parent,reference,elapsed if elapsed is not None else time[2]*project['duration'])
+        m.update(parent=parent['id'],binding=dict(reference=reference,channels=list(channels)))
+    # Keep authored keys intact. Rebase against the new hierarchy at the playhead.
+    after = pose(project,dict(child,motion=m),*time,False,elapsed)
+    delta = [v-u for v,u in zip(before,after)]
+    if any(abs(x)>1e-8 for x in delta):
+        m['bind_offset'] = delta
+    if m:
+        child['motion'] = m
+    else:
+        child.pop('motion',None)
+
+
+def pose(p, l, a, b, t, grouped=True, elapsed=None):
     chain = [l]
     seen = {l['id']}
     while (parent := parent_of(p, chain[-1])) and parent['id'] not in seen:
         chain.append(parent)
         seen.add(parent['id'])
-    transform = None
+    parent = None
     for node in reversed(chain):
+        m = node.get('motion',{})
         v = local_pose(p, node, a, b, t)
-        if transform:
-            v = LG.combine(pivot, transform, v)
-        pivot = node['poses']['Lock'][:2]
-        transform = [*v[:2], v[2]/max(.001, node['poses']['Lock'][2]), v[3],
-                     v[4]-E.pose5(node, node['poses']['Lock'])[4]]
+        if 'bind_offset' in m:
+            v = [x+d for x,d in zip(v,m['bind_offset'])]
+        if parent is not None:
+            pivot,transform = link_transform(parent,current,m)
+            v = LG.combine(pivot,transform,v)
+        v[2] = max(.001,v[2])
+        v[3] = min(1,max(0,v[3]))
+        parent,current = node,v
+        if node is not l and l.get('motion',{}).get('binding'):
+            current = spun_pose(node,v,elapsed if elapsed is not None else t*p.get('duration',1))
     group = LG.parent(p, l) if grouped else None
     if group:
         v = LG.combine(group['pivot'], E.pose_at(group, a, b, t), v)
@@ -109,8 +172,8 @@ def pose(p, l, a, b, t, grouped=True):
     return v
 
 
-def ordered(p, group, t):
-    rows = [(i,l) for i,l in enumerate(p['layers']) if l['group']==group and not l.get('hidden')]
+def ordered(p, group, t, editor=False):
+    rows = [(i,l) for i,l in enumerate(p['layers']) if l['group']==group and not l.get('hidden') and (editor or not l.get('is_null'))]
     slots = [i for i,(_,l) in enumerate(rows) if l.get('motion',{}).get('carousel')]
     cards = sorted((rows[i] for i in slots), key=lambda pair: math.cos(TAU*timing(pair[1],t)[1]))
     for i, card in zip(slots,cards):
@@ -250,9 +313,11 @@ def sprites(p, l, a, b, t, density, grouped=True, camera=True, elapsed=None):
     """Yield the same RGBA artwork and logical poses for Qt and offline export."""
     import professional as P
     m = l.get('motion', {})
+    if l.get('is_null'):
+        return
     for sample, opacity in samples(l,t):
         u, phase = timing(l,sample)
-        v = pose(p,l,a,b,sample,grouped)
+        v = pose(p,l,a,b,sample,grouped,elapsed)
         if camera:
             v = P.camera_pose(p,l,v,sample)
         v = spun_pose(l,v,elapsed if elapsed is not None else u*p['duration'])
@@ -264,13 +329,19 @@ def sprites(p, l, a, b, t, density, grouped=True, camera=True, elapsed=None):
         ratio = min(1,max(width*density/src.width,height*density/src.height))
         if ratio < .9:
             src = src.resize((max(1,round(src.width*ratio)),max(1,round(src.height*ratio))),Image.Resampling.BILINEAR)
+        if m.get('puppet') and puppet.supported(l):
+            src=puppet.deform(src,m['puppet'],u)
         im = texture(src,m,u,phase)
+        del src
+        if camera:
+            im,width,height = VC.defocus(p,l,sample,im,width,height)
         if m.get('mirror'):
             mirror = ImageOps.flip(im)
             fade = ImageOps.flip(Image.linear_gradient('L')).resize(im.size)
             mirror.putalpha(ImageChops.multiply(mirror.getchannel('A'),fade))
             yield mirror,(x,y-height*.8,width,height*.6,o*opacity*.45*m['mirror'],-r)
         yield im,(x,y,width,height,o*opacity,r)
+        del im
     if m.get('burst'):
         w,h = D.size(p)
         u,_ = timing(l,t)
@@ -297,10 +368,22 @@ def composite(target, im, geometry, size):
     cy = sh-y
     coeff = (c*u/sx,-s*u/sy,im.width/2-u*(c*x-s*cy),
              s*v/sx,c*v/sy,im.height/2-v*(s*x+c*cy))
-    layer = im.transform(target.size,Image.Transform.AFFINE,coeff,Image.Resampling.BICUBIC)
-    if opacity<1:
-        layer.putalpha(layer.getchannel('A').point(lambda k:round(k*max(0,opacity))))
-    target.alpha_composite(layer)
+    # Match Pillow's premultiplied RGBA interpolation. Limit intermediate
+    # surfaces to strips, keeping the inverse mapping in canvas coordinates.
+    source=im.convert('RGBa')
+    a,b,c,d,e,f=coeff
+    rows=max(1,131072//target.width)
+    lut=[round(k*max(0,opacity)) for k in range(256)] if opacity<1 else None
+    for top in range(0,target.height,rows):
+        height=min(rows,target.height-top)
+        local=(a,b,c+b*top,d,e,f+e*top)
+        strip=source.transform((target.width,height),Image.Transform.AFFINE,
+                               local,Image.Resampling.BICUBIC).convert('RGBA')
+        if lut:
+            strip.putalpha(strip.getchannel('A').point(lut))
+        target.alpha_composite(strip,(0,top))
+        del strip
+    return target
 
 
 def render(p,t,a,b,resolution,groups=None,background=True):
@@ -309,7 +392,8 @@ def render(p,t,a,b,resolution,groups=None,background=True):
     for group in groups or E.GROUPS:
         for _,l in ordered(p,group,t):
             for src,geometry in sprites(p,l,a,b,t,resolution[0]/size[0]):
-                composite(out,src,geometry,size)
+                out=composite(out,src,geometry,size)
+                del src
     return out
 
 
@@ -390,11 +474,13 @@ def _compact_plane(p, group, size, count, intervals, directory, checkpoint, repo
     for i in range(count):
         checkpoint()
         im = render(p,i/intervals,'Lock','Home',size,[group],False)
-        if first is None:
+        if i == 0:
             first = im
         elif changed != full:
             diff = ImageChops.difference(first,im).getbbox(alpha_only=False)
             changed = _union(changed,diff)
+        if changed == full:
+            first = None
         if visible != full:
             visible = _union(visible,im.getbbox())
         if opaque:
@@ -409,16 +495,16 @@ def _compact_plane(p, group, size, count, intervals, directory, checkpoint, repo
     layers = []
     if not changed:
         # A constant plane needs neither an animation nor duplicate images.
-        layers.append(_track(group,rect,size,screen,E.png(first.crop(rect))))
+        layers.append(_track(group,rect,size,screen,texture_png.encode(first.crop(rect))))
         return layers,None
 
     plate = None
-    if opaque:
+    if opaque and first is not None:
         # The unchanged border is kept in one backing layer. Only opaque
         # regions can cover it without changing source-over blending.
         inner = _pad(changed,size)
         if (inner[2]-inner[0])*(inner[3]-inner[1])*count < size[0]*size[1]*(count-1):
-            layers.append(_track(group,full,size,screen,E.png(first)))
+            layers.append(_track(group,full,size,screen,texture_png.encode(first)))
             rect = inner
             plate = first.crop(rect)
     del first
@@ -439,7 +525,7 @@ def _compact_plane(p, group, size, count, intervals, directory, checkpoint, repo
                 mask = mask.filter(ImageFilter.MaxFilter(3))
                 crop.paste((0,0,0,0),mask=ImageOps.invert(mask))
             del mask
-        crop.save(path,compress_level=9)
+        path.write_bytes(texture_png.encode(crop))
         del crop
         report(count+i+1)
     layer = _track(group,rect,size,screen,paths[0].read_bytes())
@@ -452,10 +538,6 @@ def export_motion(p, target, fps, scale, checkpoint, progress, loop=False, compa
     """Spool one frame at a time. Only internally created files reach the writer."""
     import tempfile
     from pathlib import Path
-    if not compact:
-        project = bake(p,fps,scale,checkpoint,progress,loop)
-        checkpoint()
-        return E.export_video(project,target,state_driven=not loop,checkpoint=checkpoint)
     size,groups,count,_,valid = plan(p,fps,scale)
     if not valid:
         raise ValueError('Motion: lower resolution or FPS')
@@ -470,7 +552,21 @@ def export_motion(p, target, fps, scale, checkpoint, progress, loop=False, compa
         for j,g in enumerate(groups):
             def report(i):
                 progress('Motion · '+g,j*count*2+i,count*2*len(groups))
-            layers,paths = _compact_plane(p,g,size,count,intervals,Path(tmp),checkpoint,report)
+            if compact:
+                layers,paths = _compact_plane(p,g,size,count,intervals,Path(tmp),checkpoint,report)
+            else:
+                paths=[]
+                for i in range(count):
+                    checkpoint()
+                    path=Path(tmp)/f'{g}-{i}.png'
+                    frame=render(p,i/intervals,'Lock','Home',size,[g],False)
+                    frame.save(path)
+                    del frame
+                    paths.append(path)
+                    report(2*(i+1))
+                layer=_track(g,(0,0,*size),size,D.size(p),paths[0].read_bytes())
+                layer['video_fps']=intervals/p['duration']
+                layers=[layer]
             project['layers'].extend(layers)
             if paths:
                 tracks[layers[-1]['id']] = paths

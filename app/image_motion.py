@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 
 
 def supports_spin(layer):
-    return bool(layer and layer.get('image') and not layer.get('frames') and not layer.get('particles'))
+    return bool(layer and not layer.get('is_null') and layer.get('image') and not layer.get('frames') and not layer.get('particles'))
 
 
 def spin_rpm(layer):
