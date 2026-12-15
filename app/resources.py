@@ -1,5 +1,6 @@
 """Project-local media library. Original image bytes and video proxy frames are embedded."""
-import base64, hashlib, tempfile
+import base64, hashlib, tempfile, math, io
+from PIL import Image
 from job_control import no_cancel, run_ffmpeg
 from pathlib import Path
 import engine as E
@@ -15,36 +16,95 @@ def collect(paths):
                 seen.add(f.resolve());out.append(f)
     return out
 
-def extract_video(path,ffmpeg,fps=30,box=(720,1560),duration=3, *, checkpoint=no_cancel):
-    if fps not in (12,24,30,60) or not .1<=duration<=10 or any(not 1<=v<=3000 for v in box):raise ValueError('Invalid video quality settings')
-    if not ffmpeg:raise ValueError('FFmpeg not found')
+def crop_filter(crop):
+    if crop is None:
+        return ''
+    x,y,width,height=crop
+    if not all(type(v) is int for v in crop) or min(x,y)<0 or min(width,height)<1:
+        raise ValueError('Invalid crop rectangle')
+    return f'format=rgba,crop={width}:{height}:{x}:{y}:exact=1,'
+
+
+def scale_filter(box):
     w,h=box
+    return f"scale='min(iw,{w})':'min(ih,{h})':force_original_aspect_ratio=decrease:flags=lanczos,format=rgba"
+
+
+def compact_png(raw):
+    """Keep the original unless another lossless PNG representation is smaller."""
+    with Image.open(io.BytesIO(raw)) as source:
+        rgba=source.convert('RGBA')
+    opaque=rgba.getextrema()[3]==(255,255)
+    image=rgba.convert('RGB') if opaque else rgba
+    candidates=[raw]
+    def encode(im):
+        buf=io.BytesIO()
+        im.save(buf,format='PNG',optimize=True)
+        candidates.append(buf.getvalue())
+    encode(image)
+    if opaque and image.getcolors(256) is not None:
+        palette=image.convert('P',palette=Image.Palette.ADAPTIVE,dither=Image.Dither.NONE)
+        if palette.convert('RGB').tobytes()==image.tobytes():
+            encode(palette)
+    return min(candidates,key=len)
+
+
+def extract_video(path,ffmpeg,fps=30,box=(720,1560),duration=3, *, start=0, lossless=True, crop=None, track=None, checkpoint=no_cancel):
+    if not math.isfinite(start) or start<0 or not 1<=fps<=60 or not .1<=duration<=10 or any(not 1<=v<=3000 for v in box):raise ValueError('Invalid video quality settings')
+    if not ffmpeg:raise ValueError('FFmpeg not found')
     with tempfile.TemporaryDirectory() as d:
-        # Never enlarge the input, preserve aspect ratio and alpha-capable PNG output.
-        vf=f"fps={fps},scale='min(iw,{w})':'min(ih,{h})':force_original_aspect_ratio=decrease:flags=lanczos,format=rgba"
-        run_ffmpeg([ffmpeg,'-nostdin','-v','error','-i',str(path),'-t',str(duration),'-an','-vf',vf,'-frames:v',str(min(E.VIDEO_MAX_LAYER_FRAMES,round(duration*fps))),'-threads','1',str(Path(d)/'frame%05d.png')],timeout=600,checkpoint=checkpoint)
+        vf=f"fps={fps},"
+        if track:
+            from video_tracking import filter_script
+            vf+=filter_script(track,crop,fps)
+        vf+=crop_filter(crop)+scale_filter(box)
+        filters=['-vf',vf]
+        if track:
+            script=Path(d)/'tracking.txt'
+            script.write_text(vf,encoding='ascii')
+            # sendcmd can drop frame-rate metadata. Keep every frame from the fps filter.
+            filters=['-filter_script:v',str(script),'-fps_mode','passthrough']
+        seek=['-ss',str(start)] if start else []
+        count=max(1,min(E.VIDEO_MAX_LAYER_FRAMES,round(duration*fps)))
+        run_ffmpeg([ffmpeg,'-nostdin','-v','error',*seek,'-i',str(path),'-t',str(duration),
+                    '-an',*filters,'-frames:v',str(count),'-threads','1','-compression_level','6',
+                    '-pred','mixed',str(Path(d)/'frame%05d.png')],timeout=600,checkpoint=checkpoint)
         frames=[];encoded=rgba=0
+        shared={}
         for f in sorted(Path(d).glob('*.png')):
             checkpoint()
-            frame=base64.b64encode(f.read_bytes()).decode();a,b=E.texture_cost(frame);encoded+=a;rgba+=b
+            raw=f.read_bytes()
+            key=hashlib.sha256(raw).digest()
+            frame=shared.get(key)
+            if frame is None:
+                if lossless:
+                    raw=compact_png(raw)
+                frame=base64.b64encode(raw).decode()
+                shared[key]=frame
+            a,b=E.texture_cost(frame)
+            encoded+=a
+            rgba+=b
             if encoded>E.VIDEO_MAX_PNG_BYTES or rgba>E.VIDEO_MAX_RGBA_BYTES:raise ValueError('Video too large. Lower resolution/FPS or shorten clip.')
             frames.append(frame)
     if not frames:raise ValueError('No video frames')
     return frames
 
-def load(path,ffmpeg=None,fps=30,box=(720,1560),duration=3, *, checkpoint=no_cancel):
+def load(path,ffmpeg=None,fps=30,box=(720,1560),duration=3, *, start=0, lossless=True, crop=None, track=None, checkpoint=no_cancel):
     checkpoint()
     p=Path(path)
     if p.suffix.lower() in IMAGES:
         raw=p.read_bytes();ident=hashlib.sha256(raw).hexdigest();E.make_layer(raw,p.stem)
         return dict(id=ident,name=p.name,kind='image',image=base64.b64encode(raw).decode())
-    digest=hashlib.sha256()
-    with p.open('rb') as f:
-        for chunk in iter(lambda:f.read(1024*1024),b''):
-            checkpoint()
-            digest.update(chunk)
-    digest.update(repr((fps,box,duration)).encode());ident=digest.hexdigest()
-    frames=extract_video(p,ffmpeg,fps,box,duration,checkpoint=checkpoint)
+    frames=extract_video(p,ffmpeg,fps,box,duration,start=start,lossless=lossless,crop=crop,track=track,checkpoint=checkpoint)
+    # Hash only the selected media, avoiding a full scan of a long source file.
+    digest=hashlib.sha256(repr((fps,tuple(box),duration,start)).encode())
+    if crop is not None:
+        digest.update(repr(crop).encode())
+        if track: digest.update(repr(track).encode())
+    for frame in frames:
+        checkpoint()
+        digest.update(frame.encode('ascii'))
+    ident=digest.hexdigest()
     return dict(id=ident,name=p.name,kind='video',image=frames[0],frames=frames,video_fps=fps)
 
 def instantiate(asset,screen):

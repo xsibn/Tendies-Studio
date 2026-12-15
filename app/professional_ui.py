@@ -1,6 +1,6 @@
 from localization import tr
 from PyQt6.QtWidgets import *
-from PyQt6.QtGui import QPixmap,QIcon,QKeySequence
+from PyQt6.QtGui import QAction,QPixmap,QIcon,QKeySequence
 from PyQt6.QtCore import Qt
 import copy,json,base64,sys
 from pathlib import Path
@@ -9,8 +9,36 @@ import engine as E
 from graph_ui import GraphDialog
 
 def tools(w):
-    m=w.menuBar().addMenu('Studio Pro')
-    for name,fn in [(tr('Экспорт композиции MP4'),lambda:mp4(w)),(tr('Эксп. покадровый .tendies'),lambda:sequence(w)),(tr('Режим состояний iOS'),lambda:state_mode(w)),(tr('Проверка совместимости'),lambda:QMessageBox.information(w,tr('Совместимость'),'\n'.join(P.compatibility(w.p)) or tr('Нет известных ограничений. Проверка на iPhone необходима.'))),(tr('Графики отдельных свойств'),lambda:curves(w)),(tr('Ключ эффекта'),lambda:effect(w)),(tr('Камера / глубина'),lambda:camera(w)),(tr('Ресурсы'),lambda:w.asset_dock.show()),(tr('История'),lambda:history(w)),(tr('Пресеты'),lambda:presets(w)),(tr('AI: удалить фон'),lambda:ai(w)),(tr('Горячие клавиши'),lambda:shortcuts(w)),(tr('Об обновлениях'),lambda:QMessageBox.information(w,tr('Обновления'),tr('6.5 Native iOS. Автоматический сервер обновлений пока не настроен.')))]:m.addAction(name,fn)
+    from motion_ui import tx
+    project=w.menuBar().addMenu(tr('Проект'))
+    project.addAction(tr('Ресурсы'),lambda:w.asset_dock.show())
+    project.addAction(tr('История'),lambda:history(w))
+    project.addAction(tr('Режим состояний iOS'),lambda:state_mode(w))
+    project.addSeparator()
+    project.addAction(tr('Горячие клавиши'),lambda:shortcuts(w))
+    project.addAction(tr('Об обновлениях'),lambda:QMessageBox.information(w,tr('Обновления'),
+        tx('Автоматическое обновление пока недоступно.','Automatic updates are currently unavailable.')))
+    animation=w.menuBar().addMenu(tx('Анимация','Animation'))
+    import motion_ui
+    animation.addAction('Motion Studio…',lambda:motion_ui.edit(w))
+    animation.addAction(tr('Графики отдельных свойств'),lambda:curves(w))
+    animation.addAction(tr('Ключ эффекта'),lambda:effect(w))
+    animation.addAction(tr('Камера / глубина'),lambda:camera(w))
+    animation.addAction(tr('Пресеты'),lambda:presets(w))
+    media=w.menuBar().addMenu(tx('Слой','Layer'))
+    media.addAction(tr('AI: удалить фон'),lambda:ai(w))
+    media.addAction(tr('Эффекты'),lambda:w.edit_effects() if w.layer() else None)
+    media.addAction(tr('Дублировать'),lambda:w.duplicate() if w.layer() else None)
+    media.addAction(tr('Сгруппировать'),w.group_layers)
+    w.edit_controls.extend([media,animation])
+    export=w.menuBar().addMenu(tr('Экспорт'))
+    export.addAction(tr('Экспорт .tendies'),w.export)
+    export.addAction(tr('Экспорт композиции MP4'),lambda:mp4(w))
+    export.addAction(tr('Проверка совместимости'),lambda:QMessageBox.information(
+        w,tr('Совместимость'),'\n'.join(P.compatibility(w.p)) or tr('Нет известных ограничений. Проверка на iPhone необходима.')))
+    export.addSeparator()
+    export.addAction(tr('Эксп. покадровый .tendies'),lambda:sequence(w))
+
 def state_mode(w):
     if w.view_only or w.busy:return
     choices=[tr('Lock → Home: синхронизировать состояния (рекомендуется)'),tr('Независимые пять состояний (экспертный режим)')]
@@ -121,15 +149,37 @@ def ai(w):
         w.job('ai_video', work)
         return
     data=l['image'];ident=l['id'];project=w.p
-    w.job('ai',lambda control:(project,ident,data,P.remove_background(data)))
+    from video_mask_ui import VideoMaskDialog
+    from photo_edit import digest
+    from automask import mask_photo_frame, encode_frame
+    source=l['original_image'] if 'original_image' in l and l.get('photo_mask_result')==digest(data) else data
+    dialog=VideoMaskDialog(w,[source],l.get('photo_mask_settings',{}),photo=True)
+    if not dialog.exec():
+        return
+    settings=dialog.settings()
+    def apply_photo(control):
+        control.check()
+        result=encode_frame(mask_photo_frame(source,**settings)[1]) if settings['strength'] else source
+        control.check()
+        return project,ident,data,source,result,settings
+    w.job('ai',apply_photo)
 
 def shortcuts(w):
-    actions=[a for a in w.actions() if a.property("shortcut_name")];d=QDialog(w);d.setWindowTitle(tr('Горячие клавиши'));f=QFormLayout(d);ed=[]
+    actions=[a for a in w.actions() if a.property("shortcut_name")];d=QDialog(w);d.setWindowTitle(tr('Горячие клавиши'))
+    d.resize(475,500)
+    outer=QVBoxLayout(d)
+    scroll=QScrollArea()
+    scroll.setWidgetResizable(True)
+    body=QWidget()
+    scroll.setWidget(body)
+    outer.addWidget(scroll)
+    f=QFormLayout(body)
+    ed=[]
     for a in actions:
         v=QKeySequenceEdit(a.shortcut());f.addRow(a.property('shortcut_name') or a.shortcut().toString(),v);ed.append(v)
-    buttons(d,f)
+    bottom=QFormLayout();outer.addLayout(bottom);buttons(d,bottom)
     if d.exec():
         vals=[v.keySequence().toString() for v in ed]
-        if len(set(x for x in vals if x))!=len([x for x in vals if x]):return w.error(tr('Повторяющиеся клавиши'))
+        if set(vals).intersection({'Y','Ctrl+G','F6'}) or len(set(x for x in vals if x))!=len([x for x in vals if x]):return w.error(tr('Повторяющиеся клавиши'))
         for a,v in zip(actions,ed):a.setShortcut(v.keySequence())
         (Path.home()/'.xsibn-shortcuts.json').write_text(json.dumps(vals))

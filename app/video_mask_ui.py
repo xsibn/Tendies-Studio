@@ -10,15 +10,16 @@ from PyQt6.QtWidgets import (
     QSlider, QSpinBox, QVBoxLayout,
 )
 
-from automask import mask_video_frame
+from automask import mask_video_frame, mask_photo_frame
 from localization import tr
 
 
 class VideoMaskDialog(QDialog):
-    def __init__(self, parent, frames, settings):
+    def __init__(self, parent, frames, settings, photo=False):
         super().__init__(parent)
         self.frames = frames
-        self.setWindowTitle(tr('Автомаска видео'))
+        self.photo = photo
+        self.setWindowTitle(tr('Автомаска фото' if photo else 'Автомаска видео'))
         self.resize(820, 540)
         self.results = Queue()
         self.pending = None
@@ -43,13 +44,14 @@ class VideoMaskDialog(QDialog):
         self.seek = QSlider(Qt.Orientation.Horizontal)
         self.seek.setRange(0, len(frames) - 1)
         layout.addWidget(self.seek)
+        self.seek.setVisible(not photo)
         form = QFormLayout()
         layout.addLayout(form)
         self.smoothing = QSpinBox()
-        self.smoothing.setRange(0, 80)
+        self.smoothing.setRange(0, 100 if photo else 80)
         self.smoothing.setSuffix('%')
-        self.smoothing.setValue(settings.get('smoothing', 30))
-        form.addRow(tr('Сглаживание между кадрами'), self.smoothing)
+        self.smoothing.setValue(settings.get('strength', 100) if photo else settings.get('smoothing', 30))
+        form.addRow(tr('Сила маски' if photo else 'Сглаживание между кадрами'), self.smoothing)
         self.feather = QSpinBox()
         self.feather.setRange(0, 20)
         self.feather.setSuffix(' px')
@@ -61,7 +63,7 @@ class VideoMaskDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                    QDialogButtonBox.StandardButton.Cancel)
         self.apply_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.apply_button.setText(tr('Применить к видео'))
+        self.apply_button.setText(tr('Применить к фото' if photo else 'Применить к видео'))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -76,7 +78,8 @@ class VideoMaskDialog(QDialog):
         self.schedule_preview()
 
     def settings(self):
-        return {'smoothing': self.smoothing.value(), 'feather': self.feather.value()}
+        key = 'strength' if self.photo else 'smoothing'
+        return {key: self.smoothing.value(), 'feather': self.feather.value()}
 
     def request(self):
         return self.seek.value(), self.smoothing.value(), self.feather.value()
@@ -92,9 +95,11 @@ class VideoMaskDialog(QDialog):
         self.pending = self.request()
         frames, request, results = self.frames, self.pending, self.results
 
+        photo = self.photo
         def work():
             try:
-                pair = mask_video_frame(frames, *request)
+                pair = (mask_photo_frame(frames[0], *request[1:]) if photo else
+                        mask_video_frame(frames, *request))
                 for image in pair:
                     image.thumbnail((520, 520), Image.Resampling.LANCZOS)
                 results.put((pair, None))
@@ -120,7 +125,7 @@ class VideoMaskDialog(QDialog):
             self.status.setText(error)
             return
         self.render_preview()
-        self.status.setText(f"{tr('Кадр ')}{request[0]+1} / {len(self.frames)}")
+        self.status.setText(tr('100% полностью применяет маску, 0% сохраняет исходник.') if self.photo else f"{tr('Кадр ')}{request[0]+1} / {len(self.frames)}")
         self.apply_button.setEnabled(True)
 
     def resizeEvent(self, event):

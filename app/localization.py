@@ -53,6 +53,10 @@ TRANSLATIONS.update({
 })
 
 TRANSLATIONS.update({
+    'Автомаска фото': 'Photo Auto Mask',
+    'Сила маски': 'Mask strength',
+    'Применить к фото': 'Apply to photo',
+    '100% полностью применяет маску, 0% сохраняет исходник.': '100% applies the full mask, 0% preserves the original.',
     'Автомаска видео': 'Video Auto Mask',
     'Выбрать текстуру': 'Choose texture',
     'Заменить текстуру': 'Replace texture',

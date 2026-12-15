@@ -4,6 +4,7 @@ from pathlib import Path
 from project_paths import ASSETS, DOCS, ROOT
 from job_control import JobCancelled, JobControl
 import themes
+import workspace_ui as UI
 from PyQt6.QtCore import QItemSelectionModel, Qt, QTimer, QRectF, QPointF, QSize, QUrl, QSettings, QByteArray
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QPixmap, QImage, QAction, QActionGroup, QKeySequence, QTransform, QDesktopServices, QIcon
 from PyQt6.QtWidgets import *
@@ -542,7 +543,7 @@ class Studio(QMainWindow):
     ffmpeg_path=staticmethod(ffmpeg_path)
     def __init__(self):
         super().__init__();self.p=fresh();self.sel=-1;self.t=0;self.preview=True;self.view_only=False;self.history=[];self.future=[];self.jobs=queue.Queue();self.busy=False;self.last_export='';self.pen_points=None;self.layer_icons={};self.selected_folder=None;self.open_folder=None
-        self.setWindowTitle('Tendies Studio 9.0 Stable • Motion Studio')
+        self.setWindowTitle('Tendies Studio 9.1 Preview 3 • Motion Studio')
         self.resize(1280, 800)
         self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
                             QMainWindow.DockOption.AllowNestedDocks)
@@ -585,13 +586,11 @@ class Studio(QMainWindow):
         self.addAction(self.phone_action)
         self.restore_workspace()
         self.init_themes()
+        UI.decorate(self)
         self.statusBar().showMessage(tr('Ctrl+Wheel = zoom, Alt+Drag = pan'))
-        try:
-            vals=json.loads((Path.home()/".xsibn-shortcuts.json").read_text());actions=[a for a in self.actions() if a.property("shortcut_name")]
-            if len(vals)==len(actions):
-                for a,v in zip(actions,vals):a.setShortcut(QKeySequence(v))
-        except (OSError,ValueError):pass
+        UI.install(self)
     def build_workspace(self):
+        self.sections=[]
         self.edit_controls = []
         self.edit_buttons = []
         file_menu = self.menuBar().addMenu(tr('Файл'))
@@ -613,6 +612,8 @@ class Studio(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         project_bar.addWidget(spacer)
+        self.search_button=QPushButton()
+        project_bar.addWidget(self.search_button)
         phone = project_bar.addAction('iPhone', self.phone_preview)
         phone.setToolTip(tr('Интерактивный предпросмотр iPhone (F6)'))
         export = project_bar.addAction(tr('Экспорт .tendies'), self.export)
@@ -677,7 +678,9 @@ class Studio(QMainWindow):
             ('show_path', 'Motion path', False), ('show_map', 'Мини-карта', True),
             ('snap', 'Snap', True),
         ]:
-            action = view_menu.addAction(tr(label))
+            translated = {'Grid':'Сетка','Snap':'Привязка','Safe':'Границы','Motion path':'Траектория',
+                          'Overscan':'За кадром','Lock':'Направляющие','Часы / Depth':'Часы'}
+            action = view_menu.addAction(MU.tx(translated.get(label,tr(label)),tr(label)))
             action.setCheckable(True)
             action.setChecked(checked)
             action.toggled.connect(lambda _: (self.canvas.update(), self.dual.update()))
@@ -716,6 +719,8 @@ class Studio(QMainWindow):
 
         properties, side = self.workspace_dock('propertiesDock', 'Свойства', Qt.DockWidgetArea.RightDockWidgetArea)
         scroll = QScrollArea()
+        self.inspector_dock=properties
+        self.inspector_scroll=scroll
         scroll.setWidgetResizable(True)
         side.addWidget(scroll)
         inspector = QWidget()
@@ -730,29 +735,11 @@ class Studio(QMainWindow):
             self.group.addItem(tr(label), group)
         form.addRow(tr('Группа'), self.group)
         self.depth_button = self.btn(form, tr('Поместить перед часами'), self.place_in_front_of_clock)
-        motion_button = self.btn(form,"Motion Studio…",lambda:MU.edit(self))
-        motion_button.setToolTip(MU.tx('Эффекты, движение, привязка. ПКМ по слою → Motion для инструментов.',
-                                       'Effects, timing and parent. Right-click a layer → Motion for tools.'))
-        self.spin_button = self.btn(form,tr('Анимация изображения'),self.edit_image_spin)
-        self.anchor_button = self.btn(form,tr('Точка привязки'),self.toggle_anchor_tool)
-        self.anchor_button.setCheckable(True)
-        self.anchor_button.setShortcut(QKeySequence('Y'))
-        self.anchor_button.setToolTip(tr('Укажите ось на изображении или перетащите перекрестие'))
-        self.photo_button = self.btn(form, tr('Редактор фото'), self.edit_photo)
-        self.video_button = self.btn(form, tr('Монтаж видео'), self.edit_video)
-        self.mask_button = self.btn(form, tr('Автомаска'), lambda: PU.ai(self))
-        self.btn(form, tr('Эффекты'), self.edit_effects)
-        self.btn(form, tr('Вписать слой'), lambda: self.fit_layer(False))
-        self.menu_button(form, 'Инструменты', [
-            ('Заполнить экран', lambda: self.fit_layer(True)), ('Центр слоя', self.center_layer),
-            ('Копировать позу', self.copy_pose), ('Перо: начать', self.start_pen),
-            ('Замкнуть', self.finish_pen), ('Убрать маску', self.clear_mask),
-        ])
         self.transform_properties, form = self.property_section(sections, 'Трансформация')
         self.spins = {}
         for key, label, lo, hi, step in [
             ('x', 'X', -5000, 5000, 1), ('y', 'Y', -5000, 5000, 1),
-            ('scale', 'Масштаб', .01, 8, .05), ('opacity', 'Opacity', 0, 1, .05),
+            ('scale', 'Масштаб', .01, 8, .05), ('opacity', MU.tx('Прозрачность','Opacity'), 0, 1, .05),
             ('rotation', 'Поворот °', -36000, 36000, 1),
         ]:
             spin = QDoubleSpinBox()
@@ -763,17 +750,50 @@ class Studio(QMainWindow):
             form.addRow(tr(label), spin)
         self.ease = QComboBox()
         self.ease.addItems(['smooth', 'linear', 'in', 'out', 'bezier'])
-        form.addRow('Easing', self.ease)
+        form.addRow(MU.tx('Кривая','Easing'), self.ease)
         self.ease.currentTextChanged.connect(self.change_ease)
-        self.btn(form, tr('Применить / Key'), self.apply)
+        self.btn(form, tr('Применить / Key'), self.apply).setObjectName('applyKey')
+        self.layout_section,form=self.property_section(sections,MU.tx('Положение и размер','Placement'),False)
+        self.anchor_button = self.btn(form,tr('Точка привязки'),self.toggle_anchor_tool)
+        self.anchor_button.setCheckable(True)
+        self.anchor_button.setText(tr('Точка привязки')+'    Y')
+        anchor_action=QAction(self)
+        anchor_action.setShortcut(QKeySequence('Y'))
+        anchor_action.triggered.connect(lambda:self.anchor_button.click() if self.layer() and not self.busy else None)
+        self.addAction(anchor_action)
+        self.edit_buttons.append(anchor_action)
+        self.anchor_button.setToolTip(tr('Укажите ось на изображении или перетащите перекрестие'))
+        self.btn(form,tr('Вписать слой'),lambda:self.fit_layer(False))
+        self.btn(form,tr('Заполнить экран'),lambda:self.fit_layer(True))
+        self.btn(form,tr('Центр слоя'),self.center_layer)
+        self.motion_section,form=self.property_section(sections,MU.tx('Анимация','Animation'))
+        motion_button = self.btn(form,"Motion Studio…",lambda:MU.edit(self))
+        motion_button.setToolTip(MU.tx('Эффекты, движение, привязка. ПКМ по слою → Motion для инструментов.',
+                                       'Effects, timing and parent. Right-click a layer → Motion for tools.'))
+        self.spin_button = self.btn(form,tr('Анимация изображения'),self.edit_image_spin)
+        motion_button.setObjectName('motionLaunch')
+        self.btn(form,tr('График'),self.graph)
+        self.btn(form,tr('Копировать позу'),self.copy_pose)
+        self.media_section,form=self.property_section(sections,MU.tx('Изображение и эффекты','Media and effects'),False)
+        self.photo_button = self.btn(form, tr('Редактор фото'), self.edit_photo)
+        self.video_button = self.btn(form, tr('Монтаж видео'), self.edit_video)
+        self.btn(form, tr('Эффекты'), self.edit_effects)
+        self.mask_section,form=self.property_section(sections,MU.tx('Маски','Masks'),False)
+        self.mask_button=self.btn(form,tr('Автомаска'),lambda:PU.ai(self))
+        self.btn(form,tr('Перо: начать'),self.start_pen)
+        self.btn(form,tr('Замкнуть'),self.finish_pen)
+        self.btn(form,tr('Убрать маску'),self.clear_mask)
+        self.layer_sections=[self.layout_section,self.motion_section,self.media_section,self.mask_section]
+        self.edit_controls.extend(self.layer_sections)
+        self.project_title=tr('Проект')
         project_section, form = self.property_section(sections, 'Проект', expanded=False)
         self.title = QLineEdit(self.p['name'])
         form.addRow(tr('Название'), self.title)
         self.title.editingFinished.connect(self.sync)
         self.params = {}
         for key, label, lo, hi in [
-            ('duration', 'Секунды', .05, 60), ('damping', 'Damping', .1, 1000),
-            ('stiffness', 'Stiffness', .1, 5000),
+            ('duration', MU.tx('Длительность, с','Duration, s'), .05, 60), ('damping', MU.tx('Затухание','Damping'), .1, 1000),
+            ('stiffness', MU.tx('Жёсткость','Stiffness'), .1, 5000),
         ]:
             spin = QDoubleSpinBox()
             spin.setRange(lo, hi)
@@ -795,6 +815,8 @@ class Studio(QMainWindow):
         self.model.setToolTip(tr('Точная модель iPhone'))
         self.model.currentTextChanged.connect(self.change_preview_model)
         form.addRow(self.model)
+        for button in inspector.findChildren(QPushButton):
+            button.setProperty('inspector',True)
         sections.addStretch()
         self.edit_controls.extend([self.layer_properties, self.transform_properties, project_section, self.device])
 
@@ -816,15 +838,15 @@ class Studio(QMainWindow):
             (QStyle.StandardPixmap.SP_MediaSkipForward, 'Next frame', lambda: self.step_frame(1)),
         ]:
             button = self.btn(controls, '', callback)
-            button.setIcon(self.style().standardIcon(icon))
+            button.setProperty("transport",hint)
             button.setToolTip(tr(hint))
             button.setAccessibleName(tr(hint))
         controls.addStretch()
         self.time_label = QLabel('0.00 s')
         controls.addWidget(self.time_label)
-        self.loop = QCheckBox('Loop')
+        self.loop = QCheckBox(MU.tx('Цикл','Loop'))
         controls.addWidget(self.loop)
-        self.key_button = self.btn(controls, '+ Key', self.apply)
+        self.key_button = self.btn(controls, MU.tx('+ Ключ','+ Key'), self.apply)
         self.key_button.setToolTip('Add key')
         self.edit_buttons.append(self.key_button)
         timeline_tools = QHBoxLayout()
@@ -838,7 +860,7 @@ class Studio(QMainWindow):
             button.setAccessibleName(tr(caption))
         for label, callback in [
             ('График', self.graph), ('Видео → длительность', self.match_video),
-            ('− Key', self.del_key), ('Отменить', self.undo), ('Повторить', self.redo),
+            (MU.tx('− Ключ','− Key'), self.del_key), ('Отменить', self.undo), ('Повторить', self.redo),
         ]:
             self.edit_buttons.append(self.btn(timeline_tools, tr(label), callback))
         timeline_tools.addStretch()
@@ -854,12 +876,14 @@ class Studio(QMainWindow):
         bottom.addWidget(tracks, 1)
         self.a.currentTextChanged.connect(self.transition_change)
         self.b.currentTextChanged.connect(self.transition_change)
-        self.resizeDocks([layers_dock, properties], [170, 212], Qt.Orientation.Horizontal)
+        self.resizeDocks([layers_dock, properties], [180, 268], Qt.Orientation.Horizontal)
         self.resizeDocks([timeline], [182], Qt.Orientation.Vertical)
 
     def workspace_toolbar(self, name, title):
         bar = QToolBar(tr(title), self)
         bar.setObjectName(name)
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        bar.setIconSize(QSize(16,16))
         bar.setMovable(False)
         bar.setFloatable(False)
         bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
@@ -895,6 +919,9 @@ class Studio(QMainWindow):
         vertical = QVBoxLayout(section)
         vertical.setContentsMargins(0, 0, 0, 4)
         toggle = QToolButton()
+        self.sections.append(section)
+        section.toggle=toggle
+        toggle.setProperty("section",True)
         toggle.setText(tr(title))
         toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -920,7 +947,7 @@ class Studio(QMainWindow):
     def init_themes(self):
         self.theme_settings = QSettings('XSIBN', 'Tendies Studio')
         theme = self.theme_settings.value('workspace/theme', themes.DEFAULT, type=str)
-        selected = themes.apply(QApplication.instance(), STYLE, theme)
+        selected = themes.apply(QApplication.instance(), STYLE + UI.stylesheet(), theme)
         actions = QActionGroup(self.theme_menu)
         actions.setExclusive(True)
         for key,label in themes.THEMES.items():
@@ -932,7 +959,7 @@ class Studio(QMainWindow):
         actions.triggered.connect(self.change_theme)
 
     def change_theme(self,action):
-        selected = themes.apply(QApplication.instance(), STYLE, action.data())
+        selected = themes.apply(QApplication.instance(), STYLE + UI.stylesheet(), action.data())
         self.theme_settings.setValue('workspace/theme',selected)
 
     def restore_workspace(self):
@@ -981,7 +1008,7 @@ class Studio(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:self.error('File not found: '+name)
     def about_release(self):
-        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.0 Stable • Motion Studio');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
+        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.1 Preview 3 • Motion Studio');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
     def init_assets(self):
         self.asset_dock, layout = self.workspace_dock('assetsDock', 'Ресурсы', Qt.DockWidgetArea.LeftDockWidgetArea)
         self.asset_list = ResourceList(self)
@@ -1000,28 +1027,30 @@ class Studio(QMainWindow):
     def choose_media(self):
         paths,_=QFileDialog.getOpenFileNames(self,tr('Добавить файлы в сцену'),'',tr('Медиа (*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.tif *.mp4 *.mov *.mkv *.webm *.gif *.avi *.m4v);;Все файлы (*)'))
         self.import_assets(paths,direct=True)
-    def video_quality(self):
-        # Shared settings for file dialog and drag-and-drop video imports.
-        d=QDialog(self);d.setWindowTitle('Video quality / Качество видео');v=QVBoxLayout(d);form=QFormLayout();v.addLayout(form)
-        fps=QComboBox();fps.addItems(['12','24','30','60']);fps.setCurrentText('30');form.addRow('FPS',fps)
-        res=QComboBox();res.addItems(['Compact (540 × 1170)','Balanced (720 × 1560)','Native device pixels']);res.setCurrentIndex(1);form.addRow('Resolution / Разрешение',res)
-        dur=QDoubleSpinBox();dur.setRange(.1,10);dur.setDecimals(2);dur.setValue(3);form.addRow('Clip seconds / Секунды',dur)
-        info=QLabel();info.setWordWrap(True);v.addWidget(info)
-        native=D.spec(self.p)[2:4];boxes=[(540,1170),(720,1560),native]
-        def update(*_):
-            w,h=boxes[res.currentIndex()];n=round(dur.value()*int(fps.currentText()));info.setText(f'Up to {n} frames · {w} × {h} max · {n*w*h*4/1024**2:.0f} MiB RGBA before compression. Source is never enlarged; higher FPS may repeat source frames. iOS memory and actual FPS are not guaranteed.')
-        fps.currentIndexChanged.connect(update);res.currentIndexChanged.connect(update);dur.valueChanged.connect(update);update()
-        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(d.accept);buttons.rejected.connect(d.reject);v.addWidget(buttons)
-        if d.exec()!=QDialog.DialogCode.Accepted:return None
-        return int(fps.currentText()),boxes[res.currentIndex()],dur.value()
+    def video_quality(self,path,ffmpeg):
+        from video_import import VideoImport
+        if not ffmpeg:
+            self.error(tr('FFmpeg не найден'))
+            return None
+        self.timer.stop()
+        dialog=VideoImport(self,path,ffmpeg,D.spec(self.p)[2:4])
+        try:
+            if dialog.exec()==QDialog.DialogCode.Accepted:
+                return dialog.options()
+        finally:
+            dialog.deleteLater()
+
     def import_assets(self,paths,direct=False):
         if self.busy or self.view_only:return
         files=R.collect(paths)
         if not files:
             self.statusBar().showMessage(tr('Нет поддерживаемых файлов'));return
         ff=ffmpeg_path();project=self.p
-        quality=self.video_quality() if any(f.suffix.lower() in R.VIDEOS for f in files) else (30,(720,1560),3)
-        if quality is None:return
+        quality={}
+        for f in files:
+            if f.suffix.lower() in R.VIDEOS:
+                quality[f]=self.video_quality(f,ff)
+                if quality[f] is None:return
         def work(control):
             assets=[];errors=[]
             total = len(files)
@@ -1029,7 +1058,7 @@ class Studio(QMainWindow):
                 control.check()
                 self.report_progress('Импорт файлов…', index, total, f.name)
                 try:
-                    asset=R.load(f,ff,*quality,checkpoint=control.check)
+                    asset=R.load(f,ff,**quality.get(f,{}),checkpoint=control.check)
                     E.video_budget([*assets,asset])
                     assets.append(asset)
                 except JobCancelled:
@@ -1117,6 +1146,8 @@ class Studio(QMainWindow):
         elif 'original_image' in l:
             self.checkpoint()
             l['image'] = l.pop('original_image')
+            l.pop('photo_mask_result',None)
+            l.pop('photo_mask_settings',None)
         else:
             return
         self.canvas.cache.clear()
@@ -1485,6 +1516,7 @@ class Studio(QMainWindow):
         self.sync_states()
         l=self.layer()
         self.layer_properties.setVisible(bool(l))
+        for section in self.layer_sections:section.setVisible(bool(l))
         target = self.transform_target()
         self.transform_properties.setVisible(bool(target))
         self.video_button.setVisible(bool(l and l.get('frames')))
@@ -1699,13 +1731,13 @@ class Studio(QMainWindow):
         if not ffmpeg:self.error(tr('FFmpeg не найден. Установите FFmpeg или положите ffmpeg.exe рядом с программой.'));return
         f=choose(self,kind='video')
         if not f:return
-        quality=self.video_quality()
+        quality=self.video_quality(f,ffmpeg)
         if quality is None:return
         screen=self.screen_size()
         project = self.p
 
         def work(control):
-            asset = R.load(f, ffmpeg, *quality, checkpoint=control.check)
+            asset = R.load(f, ffmpeg, **quality, checkpoint=control.check)
             control.check()
             return project, R.instantiate(asset, screen)
 
@@ -1818,10 +1850,17 @@ class Studio(QMainWindow):
                 self.statusBar().showMessage(tr('Автомаска готова'))
                 break
         elif k=='ai':
-            project,ident,source,data=v
+            project,ident,current,source,data,settings=v
             if project is not self.p:return
             for l in self.p['layers']:
-                if l['id']==ident and l['image']==source:self.checkpoint();l.setdefault('original_image',source);l['image']=data;self.canvas.cache.clear();self.refresh();self.statusBar().showMessage(tr('Автомаска готова'));break
+                if l['id']==ident and l['image']==current:
+                    self.checkpoint()
+                    l.update(original_image=source,image=data,photo_mask_settings=settings,
+                             photo_mask_result=photo_edit.digest(data))
+                    self.canvas.cache.clear()
+                    self.refresh()
+                    self.statusBar().showMessage(tr('Автомаска готова'))
+                    break
         elif k=='clip':self.statusBar().showMessage(tr('MP4 сохранён: ')+v)
         elif k in ('image', 'video', 'tendies_import'):
             current, imported = v
@@ -1897,4 +1936,4 @@ class Studio(QMainWindow):
             except OSError as e:self.error(e)
 
 if __name__=='__main__':
-    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.0');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())
+    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.1');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())

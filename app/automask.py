@@ -79,6 +79,18 @@ def video_mask(data):
     return infer_mask(frame), signature
 
 
+def mask_photo_frame(data, strength, feather):
+    frame = decode_frame(data)
+    if strength == 0:
+        return frame, frame.copy()
+    mask = video_mask(data)[0].resize(frame.size, Image.Resampling.LANCZOS)
+    if feather:
+        mask = mask.filter(ImageFilter.GaussianBlur(feather))
+    if strength < 100:
+        mask = Image.blend(Image.new('L', frame.size, 255), mask, strength / 100)
+    return frame, apply_mask(frame, mask)
+
+
 def mask_video_frame(frames, index, smoothing, feather):
     frame = decode_frame(frames[index])
     mask, signature = video_mask(frames[index])
