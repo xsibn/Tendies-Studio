@@ -45,6 +45,6 @@ if [[ ! -x "$TOOL" ]]; then
  curl --fail --location --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o "$TOOL"
  chmod +x "$TOOL"
 fi
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$A" "$PWD/release/Tendies-Studio-9.2-x86_64.AppImage"
-(cd release; sha256sum Tendies-Studio-9.2-x86_64.AppImage > Tendies-Studio-9.2-x86_64.AppImage.sha256)
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$A" "$PWD/release/Tendies-Studio-9.2.1-x86_64.AppImage"
+(cd release; sha256sum Tendies-Studio-9.2.1-x86_64.AppImage > Tendies-Studio-9.2.1-x86_64.AppImage.sha256)
 echo 'AppImage ready in release/'

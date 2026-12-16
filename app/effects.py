@@ -4,6 +4,20 @@ from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageChops
 import engine as E
 from job_control import no_cancel
 
+@functools.lru_cache(maxsize=2)
+def _blur_source(data,edge):
+    im=E.decode(data)
+    original=max(im.size)
+    if original>edge:
+        im=im.resize(tuple(max(1,round(n*edge/original)) for n in im.size),Image.Resampling.BILINEAR)
+    return im,max(im.size)/original
+
+
+def preview_blur(data,edge,radius):
+    im,ratio=_blur_source(data,edge)
+    return im.filter(ImageFilter.GaussianBlur(radius*ratio)) if radius else im
+
+
 @functools.lru_cache(maxsize=24)
 def render(data, blur=0, brightness=1, contrast=1, saturation=1, glow=0, mask=(), feather=0, invert=False):
     im=E.decode(data); alpha=im.getchannel('A'); rgb=im.convert('RGB')

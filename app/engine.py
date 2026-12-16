@@ -1,6 +1,7 @@
 from motion_curve import ease as bezier_ease
 from PIL import Image
 import devices as D
+import wake
 import zipfile, plistlib, io, json, base64, uuid, copy, math, time, subprocess, shutil
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -68,7 +69,7 @@ def prune_constant_springs(tree):
    if (e.get('targetId'),e.get('key')) in constant:elements.remove(e)
  return tree
 
-def export(project,path,template=ASSETS/'template.tendies',prune=True,native=False, *, checkpoint=no_cancel):
+def export(project,path,template=ASSETS/'template.tendies',prune=True,native=False, *, checkpoint=no_cancel,nested_rotation=False):
  with zipfile.ZipFile(template) as z: files={n:z.read(n) for n in z.namelist()}
  sw,sh,pw,ph,scale=D.spec(project)
  for group in GROUPS:
@@ -112,6 +113,7 @@ def export(project,path,template=ASSETS/'template.tendies',prune=True,native=Fal
     if st.get("name") not in ("Locked","Unlock","Sleep"):root.find(tag("states")).remove(st)
    for tr in list(root.find(tag("stateTransitions"))):
     if tr.get("fromState") in ("Lock","Home") or tr.get("toState") in ("Lock","Home"):root.find(tag("stateTransitions")).remove(tr)
+   if nested_rotation:_nest_swipe_layers(root,{l['id']:l for l in project['layers']})
   elif prune:prune_constant_springs(tree)
   files[main]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
  has_clock_depth=any(l['group']==CLOCK_DEPTH_GROUP and not l.get('hidden') and not l.get('is_null') for l in project['layers'])
@@ -246,11 +248,15 @@ def sync_ios_inplace(p):
   if original or keys:l['keys']=keys
  return p
 
-def export_v2(p,path,experimental=False, *, checkpoint=no_cancel):
+def export_v2(p,path,experimental=False, *, checkpoint=no_cancel,nested_rotation=True):
  if not experimental:
   p=copy.deepcopy(p);p['manual_ios_states']=False
-  p=stable_project(synchronize_ios_states(p));export(p,path,native=True,checkpoint=checkpoint);return
- p=stable_project(synchronize_ios_states(p)); export(p,path,prune=False,checkpoint=checkpoint)
+  p=stable_project(synchronize_ios_states(p))
+  nested=nested_rotation and has_swipe_rotation(p)
+  if nested:wake.prepare(p)
+  export(p,path,native=True,checkpoint=checkpoint,nested_rotation=nested)
+  return
+ p=wake.prepare(stable_project(synchronize_ios_states(p))); export(p,path,prune=False,checkpoint=checkpoint)
  rotating={l['id'] for l in p['layers'] if caml_rotation(l)}
  if not experimental and not rotating:return
  with zipfile.ZipFile(path) as z: files={n:z.read(n) for n in z.namelist()}
@@ -291,6 +297,9 @@ def export_v2(p,path,experimental=False, *, checkpoint=no_cancel):
       for t in sorted({i/60 for i in range(61)} | {float(k) for k in l.get('keys',{}).get(a+'>'+b,{})}):
        ET.SubElement(vals,tag('real'),value=str((round(pose_at(l,a,b,t)[idx]) if l.get('discrete_frame') and idx==3 else caml_pose(l,pose5(l,pose_at(l,a,b,t)))[idx])*mul)); ET.SubElement(times,tag('real'),value=str(t))
     transitions.insert(0,tr)
+  wake.transitions(root,local)
+  if nested_rotation and any(caml_rotation(l) for l in local):
+   _nest_swipe_layers(root,byid,advanced=True)
   files[n]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
  tmp=str(path)+'.tmp'
  with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
@@ -384,18 +393,86 @@ def video_budget(layers):
 
 def cache_pixmap(cache,key,pix,budget=96*1024**2):
  cache[key]=pix
- while len(cache)>1 and (len(cache)>64 or sum(v.width()*v.height()*4 for v in cache.values())>budget):
+ while len(cache)>1 and (len(cache)>512 or sum(v.width()*v.height()*4 for v in cache.values())>budget):
   cache.pop(next(iter(cache)))
 
-def export_video(p,path,autoreverse=False,state_driven=False, *, checkpoint=no_cancel, texture_files=None):
+def has_swipe_rotation(project):
+ return any(not l.get('hidden') and not l.get('is_null') and
+            (caml_rotation(l) or l.get('wake',{}).get('angle',0))
+            for l in project['layers'])
+
+
+def _orientation(node):
+ node.attrib.update(zPosition='0',geometryFlipped='0',cornerRadius='0',allowsEdgeAntialiasing='1',
+                    allowsGroupOpacity='1',contentsFormat='RGBA8',cornerCurve='circular')
+ node.attrib.pop('transform',None)
+ for axis in 'zxy':node.set('transform.rotation.'+axis,'0')
+ node.set('transform','rotate(0deg) rotate(0deg, 0, 1, 0) rotate(0deg, 1, 0, 0)')
+
+
+def _nest_swipe_layers(root,models,advanced=False):
+ """Group layers under the state owner, retaining texture and gesture timelines."""
+ subs=root.find(tag('sublayers'))
+ if not len(subs):return
+ root.attrib.update(id='__capRootLayer__',opacity='1')
+ _orientation(root)
+ group=ET.Element(tag('CALayer'),id='100001',name='Root Layer',bounds=root.get('bounds'),
+                  position=root.get('position'),opacity='1')
+ _orientation(group)
+ group.append(subs)
+ outer=ET.Element(tag('sublayers'))
+ outer.append(group)
+ states=root.find(tag('states'))
+ root[:]=[outer,ET.Element(tag('modules')),states,root.find(tag('stateTransitions'))]
+ ids={}
+ for i,el in enumerate(subs):
+  model=models.get(el.get('id'))
+  if model is None:continue
+  x,y,z,o,_=caml_pose(model,pose5(model,model['poses']['Lock' if advanced else 'Home']))
+  el.attrib.update(bounds=f"0 0 {model['w']*z} {model['h']*z}",position=f'{x} {y}',
+                   opacity=str(o),masksToBounds='0')
+  _orientation(el)
+  if advanced:continue
+  ids[el.get('id')]='card'+str(i)
+  el.set('id',ids[el.get('id')])
+ if advanced:return  # Preserve explicit keyframes, state names and authored track IDs.
+ for entry in root.iter():
+  if entry.get('targetId') in ids:entry.set('targetId',ids[entry.get('targetId')])
+ # Match the tested C layout: explicit opacity for each card, then its rotation tracks.
+ for state in states:
+  elements=state.find(tag('elements'))
+  props={(e.get('targetId'),e.get('keyPath')):e for e in elements}
+  ordered=[]
+  rotations=[]
+  for old,new in ids.items():
+   for key in ('bounds.size.width','bounds.size.height','position.x','position.y'):
+    ordered.append(props[new,key])
+   opacity=props.get((new,'opacity'))
+   if opacity is None:
+    opacity=ET.Element(tag('LKStateSetValue'),targetId=new,keyPath='opacity')
+    ET.SubElement(opacity,tag('value'),type='real',value=str(models[old]['poses'][state.get('name')][3]))
+   ordered.append(opacity)
+   if (new,'transform.rotation.z') in props:rotations.append(props[new,'transform.rotation.z'])
+  known=set(ordered+rotations)
+  elements[:]=ordered+rotations+[e for e in elements if e not in known]
+ for val in states.iter(tag('value')):
+  number=float(val.get('value'))
+  if number.is_integer():val.attrib.update(type='integer',value=str(int(number)))
+ # Empty gesture transitions use iOS timing. Preserve any particle timeOffset tracks.
+ transitions=root.find(tag('stateTransitions'))
+ order=[pair for name in ('Locked','Unlock','Sleep') for pair in (('*',name),(name,'*'))]
+ transitions[:]=sorted(transitions,key=lambda tr:order.index((tr.get('fromState'),tr.get('toState'))))
+
+
+def export_video(p,path,autoreverse=False,state_driven=False, *, checkpoint=no_cancel, texture_files=None,nested_rotation=True):
  """Independent continuous texture animation, experimental on PosterKit.
  Native endpoint geometry is preserved; state mode animates timeOffset.
  """
  with tempfile.TemporaryDirectory(prefix='tendies-video-') as tmp:
-  _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,Path(tmp))
+  _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,Path(tmp),nested_rotation)
 
 
-def _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,spool):
+def _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,spool,nested_rotation):
  import effects as F
  import hashlib
  p=copy.deepcopy(p);p['manual_ios_states']=False
@@ -454,7 +531,20 @@ def _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,spool)
   mode=l.get('texture_playback') or ('state' if state_driven else 'pingpong' if autoreverse else 'loop')
   tracks[l['id']]=(rendered,fps,mode)
  with tempfile.TemporaryDirectory() as d:
-  f=Path(d)/'base.tendies';export(stable_project(p),f,native=True,checkpoint=checkpoint)
+  f=Path(d)/'base.tendies'
+  # Looping textures can run independently of explicit gesture and Wake tracks.
+  # Keep the verified native timeOffset state machine for state-driven textures.
+  explicit=not state_driven and not texture_files and (
+      wake.active(p) or any(caml_rotation(l) for l in p['layers'] if not l.get('hidden')))
+  nested=nested_rotation and not texture_files and has_swipe_rotation(p)
+  if nested:
+   staged=wake.prepare(stable_project(p))
+   models={l['id']:l for l in staged['layers']}
+   export(staged,f,native=True,checkpoint=checkpoint)
+  elif explicit:
+   export_v2(p,f,True,checkpoint=checkpoint,nested_rotation=False)
+  else:
+   export(stable_project(p),f,native=True,checkpoint=checkpoint)
   with zipfile.ZipFile(f) as z:files={n:z.read(n) for n in z.namelist()}
   for n in list(files):
    checkpoint()
@@ -502,6 +592,7 @@ def _write_video(p,path,autoreverse,state_driven,checkpoint,texture_files,spool)
      anim=ET.SubElement(ET.SubElement(layer,tag('animations')),tag('animation'),type='CAKeyframeAnimation',keyPath='contents',calculationMode='discrete',beginTime='1e-100',duration=str(len(playback)/fps),removedOnCompletion='0',repeatCount='inf',repeatDuration='0',speed='1',timeOffset='0',autoreverses='0')
      values=ET.SubElement(anim,tag('values'))
      for asset in playback:ET.SubElement(values,tag('CGImage'),src=asset)
+   if nested:_nest_swipe_layers(root,models)
    files[n]=ET.tostring(tree,encoding='utf-8',xml_declaration=True)
   out=Path(d)/'final.tendies'
   with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:

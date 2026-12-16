@@ -1,5 +1,6 @@
 from localization import LANGUAGE, tr
 import themes
+from resources_ui import preview_pixmap
 from PyQt6.QtCore import Qt, QPointF, QRectF
 from PyQt6.QtGui import QPainter,QColor,QPixmap,QFont,QPen,QPolygonF
 from PyQt6.QtWidgets import *
@@ -33,8 +34,8 @@ class Dual(QWidget):
                         continue
                     data=F.layer_image(l,F.particle_image(l) if l.get('particles') else None);key=hash(data);pix=self.cache.get(key)
                     if pix is None:
-                        pix=QPixmap();pix.loadFromData(base64.b64decode(data));self.cache[key]=pix
-                        if len(self.cache)>24:self.cache.pop(next(iter(self.cache)))
+                        pix=preview_pixmap(data,384);self.cache[key]=pix
+                        if len(self.cache)>96:self.cache.pop(next(iter(self.cache)))
                     a,b,z,o,rot=spun_pose(l,LG.world_pose(self.w.p,l,state,state,0),monotonic()-self.w.spin_epoch);p.save();p.translate(a,ph-b);p.rotate(-rot);p.setOpacity(o);p.drawPixmap(QRectF(-l['w']*z/2,-l['h']*z/2,l['w']*z,l['h']*z),pix,QRectF(pix.rect()));p.restore()
             if self.w.show_cutout.isChecked():
                 g=cutout_geometry(default_profile(self.w.p),pw)

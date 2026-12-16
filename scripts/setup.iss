@@ -1,9 +1,9 @@
 [Setup]
 AppId=XSIBN.TendiesStudio
 AppName=Tendies Studio
-AppVersion=9.2 Stable
+AppVersion=9.2.1 Stable
 AppPublisher=XSIBN
-VersionInfoVersion=9.2.0.0
+VersionInfoVersion=9.2.1.0
 VersionInfoCompany=XSIBN
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\icon.ico
@@ -11,7 +11,7 @@ DefaultDirName={localappdata}\Programs\Tendies Studio
 DefaultGroupName=Tendies Studio
 PrivilegesRequired=lowest
 OutputDir=..\installer
-OutputBaseFilename=Tendies-Studio-9.2-Setup
+OutputBaseFilename=Tendies-Studio-9.2.1-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

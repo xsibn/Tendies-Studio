@@ -23,6 +23,7 @@ import effects as F
 import professional as P
 import professional_ui as PU
 import resources as R
+import resources_ui as RUI
 from resources_ui import ResourceList
 from pro_ui import Dual, EffectDialog, ParticleDialog
 import json, base64, zipfile, math
@@ -53,6 +54,44 @@ QLabel[previewSurface="true"]{background:#101116;border:1px solid #393b4a;border
 '''
 
 WINDOWS = sys.platform == 'win32'
+def read_project(path):
+    # Previous Windows builds used the system code page.
+    for encoding in dict.fromkeys(('utf-8-sig','locale','cp1251')):
+        try:
+            with Path(path).open(encoding=encoding) as stream:
+                return json.load(stream)
+        except UnicodeDecodeError:
+            if encoding=='cp1251':raise
+
+
+def write_project(path,project):
+    path=Path(path)
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,
+                                         suffix='.tmp',delete=False) as stream:
+            tmp=Path(stream.name)
+            json.dump(project,stream,ensure_ascii=False,separators=(',',':'))
+        tmp.replace(path)
+        tmp=None
+    finally:
+        if tmp is not None:tmp.unlink(missing_ok=True)
+
+
+def report_exception(kind,value,tb):
+    import traceback
+    try:
+        folder=data_dir()
+        folder.mkdir(parents=True,exist_ok=True)
+        with (folder/'last-error.log').open('w',encoding='utf-8') as stream:
+            traceback.print_exception(kind,value,tb,file=stream)
+        window=QApplication.activeWindow()
+        if isinstance(window,QMainWindow):
+            window.statusBar().showMessage(str(value)+' · '+str(folder/'last-error.log'))
+    except Exception:
+        sys.__excepthook__(kind,value,tb)
+
+
 def data_dir():
     return Path(os.environ.get('LOCALAPPDATA', str(Path.home()/'AppData/Local')))/'XSIBN/TendiesStudio' if WINDOWS else Path.home()/'.local/share/xsibn-tendies-studio-3'
 def font_for_text():
@@ -206,6 +245,10 @@ class Canvas(QWidget):
         if self.w.view_only or not self.w.show_overscan.isChecked():p.setClipRect(self.area)
         p.translate(stage_x,stage_y);p.scale(s,s)
         start,end,progress = self.w.motion_time()
+        # Round to stable buckets so adding a layer doesn't invalidate all textures.
+        count=max(1,len(self.w.p['layers']))
+        budget_edge=math.sqrt(20*1024**2/count)
+        preview_limit=max(256,128*int(budget_edge/128))
         for group in E.GROUPS:
             if group==E.CLOCK_DEPTH_GROUP and self.w.clock.isChecked() and ((self.w.b.currentText() if self.w.preview and self.w.t>=.5 else self.w.a.currentText() if self.w.preview else self.w.state.currentText()) in ('Lock','Locked','Sleep')):
                 p.setPen(QColor('white'));p.setFont(QFont('Sans Serif',48,QFont.Weight.Bold));p.drawText(QRectF(pad_x,pad_y+70,phone_w,95),Qt.AlignmentFlag.AlignCenter,'09:41')
@@ -224,10 +267,22 @@ class Canvas(QWidget):
                     if frames:
                         progress=self.w.t if self.w.preview else float(self.w.state.currentText() in ('Home','Unlock'));data=frames[E.video_frame_index(len(frames),progress)]
                     if l.get('particles'):data=F.particle_at(l,self.w.t*self.w.p['duration'] if self.w.preview else 0,self.w.t if self.w.preview else 0)
-                    data=F.layer_image(dict(l,effects=P.effects_at(l,self.w.t)),data)
-                    key=(l['id'],hash(data));pix=self.cache.get(key)
-                    if pix is None:
-                        pix=QPixmap();pix.loadFromData(base64.b64decode(data));E.cache_pixmap(self.cache,key,pix)
+                    effects=P.effects_at(l,self.w.t)
+                    limit=max(preview_limit,2048) if i==self.w.sel and self.zoom>1 else preview_limit
+                    if l.get('effect_keys',{}).get('blur') and not l.get('mask') and set(effects)=={'blur'}:
+                        # Keep animated blur in memory; no PNG encoding during scrubbing.
+                        edge=min(limit,max(256,128*math.ceil(max(l['w'],l['h'])*z*s*self.devicePixelRatioF()/128)))
+                        radius=round(effects['blur'],2)
+                        key=('blur',hash(data),edge,radius)
+                        pix=self.cache.get(key)
+                        if pix is None:
+                            pix=QPixmap.fromImage(MU.qimage(F.preview_blur(data,edge,radius)))
+                            E.cache_pixmap(self.cache,key,pix)
+                    else:
+                        data=F.layer_image(dict(l,effects=effects),data)
+                        key=(hash(data),limit);pix=self.cache.get(key)
+                        if pix is None:
+                            pix=RUI.preview_pixmap(data,limit);E.cache_pixmap(self.cache,key,pix)
                 p.save()
                 p.translate(pad_x+a,pad_y+phone_h-b)
                 p.rotate(-rot)
@@ -570,7 +625,7 @@ class Studio(QMainWindow):
     ffmpeg_path=staticmethod(ffmpeg_path)
     def __init__(self):
         super().__init__();self.p=fresh();self.sel=-1;self.t=0;self.preview=True;self.view_only=False;self.history=[];self.future=[];self.jobs=queue.Queue();self.busy=False;self.last_export='';self.pen_points=None;self.layer_icons={};self.selected_folder=None;self.open_folder=None
-        self.setWindowTitle('Tendies Studio 9.2 Stable • Alive')
+        self.setWindowTitle('Tendies Studio 9.2.1 Stable • Alive')
         self.resize(1280, 800)
         self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
                             QMainWindow.DockOption.AllowNestedDocks)
@@ -1043,7 +1098,7 @@ class Studio(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:self.error('File not found: '+name)
     def about_release(self):
-        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.2 Stable • Alive');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
+        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.2.1 Stable • Alive');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
     def init_assets(self):
         self.asset_dock, layout = self.workspace_dock('assetsDock', 'Ресурсы', Qt.DockWidgetArea.LeftDockWidgetArea)
         self.asset_list = ResourceList(self)
@@ -1341,6 +1396,8 @@ class Studio(QMainWindow):
             if parent:
                 item.setText(0,item.text(0)+'  → '+parent['name'])
                 item.setToolTip(0,item.toolTip(0)+'  → '+parent['name'])
+            if layer.get('wake'):
+                item.setToolTip(0,item.toolTip(0)+' · Wake')
             self.layers.items[index] = item
             frames = layer.get('frames')
             source = layer.get('image') or (frames[0] if frames else None)
@@ -1766,17 +1823,23 @@ class Studio(QMainWindow):
         if self.view_only:return
         f=choose(self,kind='project')
         if f:
-            try:p=json.loads(Path(f).read_text());p.setdefault("device",D.DEFAULT);assert all(k in p for k in fresh());self.checkpoint();self.restore(p)
+            try:p=read_project(f);p.setdefault("device",D.DEFAULT);assert all(k in p for k in fresh());self.checkpoint();self.restore(p)
             except Exception as e:self.error(e)
     def save(self):
         self.sync();self.sync_states();f=choose(self,True,'project',self.p['name']+'.xsibn')
         if f:
-            try:Path(f).write_text(json.dumps(self.p,ensure_ascii=False));self.statusBar().showMessage(tr('Сохранено: ')+f)
+            try:write_project(f,self.p);self.statusBar().showMessage(tr('Сохранено: ')+f)
             except Exception as e:self.error(e)
     def autosave(self):
         if self.p['layers'] or self.p.get('assets'):
-            try:self.sync_states();d=data_dir();d.mkdir(parents=True,exist_ok=True);p=d/'autosave.tmp';p.write_text(json.dumps(self.p,ensure_ascii=False));p.replace(d/'autosave.xsibn')
-            except OSError as e:self.statusBar().showMessage(str(e))
+            try:
+                self.sync_states()
+                d=data_dir()
+                d.mkdir(parents=True,exist_ok=True)
+                write_project(d/'autosave.xsibn',self.p)
+            except Exception as e:
+                self.statusBar().showMessage(tr('Автосохранение')+' · '+type(e).__name__+' '+str(e))
+                report_exception(*sys.exc_info())
     def import_tendies(self):
         if self.busy or self.view_only:
             return
@@ -1789,6 +1852,9 @@ class Studio(QMainWindow):
             project = fresh()
             layers = E.import_layers(path, checkpoint=control.check)
             project.update(name=Path(path).stem, layers=layers, device=E.import_device(path))
+            # Preserve authored sleep geometry before restore() synchronizes aliases.
+            if any(l['poses']['Sleep']!=l['poses']['Lock'] for l in layers):
+                project['manual_ios_states']=True
             return current, project
 
         self.job('tendies_import', work)
@@ -1962,6 +2028,7 @@ class Studio(QMainWindow):
             return
         mode, fps, scale = dialog.options()
         compact = dialog.compact.isChecked()
+        nested_rotation = dialog.nested_rotation.isChecked()
         path = choose(self, True, 'tendies', project['name'] + '.tendies')
         if not path:
             return
@@ -1980,12 +2047,12 @@ class Studio(QMainWindow):
                     prepare_video(flattened, fps, scale, checkpoint=control.check)
                     self.report_progress('Сборка .tendies…')
                     E.export_video(flattened, target, autoreverse=mode == 'pingpong',
-                                   state_driven=mode == 'state', checkpoint=control.check)
+                                   state_driven=mode == 'state', checkpoint=control.check, nested_rotation=nested_rotation)
                 else:
                     self.report_progress('Обработка слоёв…')
                     baked = F.baked_project(flattened, checkpoint=control.check)
                     self.report_progress('Сборка .tendies…')
-                    E.export_v2(baked, target, mode == 'advanced', checkpoint=control.check)
+                    E.export_v2(baked, target, mode == 'advanced', checkpoint=control.check, nested_rotation=nested_rotation)
 
             return control.export(path, write)
 
@@ -2003,4 +2070,5 @@ class Studio(QMainWindow):
             except OSError as e:self.error(e)
 
 if __name__=='__main__':
-    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.2');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())
+    sys.excepthook=report_exception
+    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.2.1');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())

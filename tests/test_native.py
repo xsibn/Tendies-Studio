@@ -12,7 +12,10 @@ class NativeTests(unittest.TestCase):
     for n in z.namelist():
      if not n.endswith('main.caml'):continue
      r=E.ET.fromstring(z.read(n)).find(E.tag('CALayer'));self.assertEqual([x.get('name') for x in r.find(E.tag('states'))],['Locked','Unlock','Sleep']);self.assertEqual(len(r.find(E.tag('stateTransitions'))),6);self.assertFalse(any(r.iter(E.tag('animation'))))
-     if 'Background-' in n:self.assertEqual(r.find(E.tag('sublayers'))[0].get('position'),'-200 400')
+     if 'Background-' in n:
+      wrapper=r.find(E.tag('sublayers'))[0]
+      self.assertEqual(wrapper.get('position'),'195 422')
+      self.assertEqual(wrapper.find(E.tag('sublayers'))[0].get('position'),'-200 400')
    q=E.import_layers(f)[0];self.assertEqual(q['poses']['Lock'][:2],[100,200]);self.assertEqual(q['poses']['Home'][:2],[-200,400]);self.assertAlmostEqual(q['poses']['Home'][4],90)
   self.assertEqual(p,original)
 

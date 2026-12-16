@@ -23,6 +23,7 @@ def tools(w):
     animation.addAction('Motion Studio…',lambda:motion_ui.edit(w))
     animation.addAction(tr('Графики отдельных свойств'),lambda:curves(w))
     animation.addAction(tr('Ключ эффекта'),lambda:effect(w))
+    animation.addAction(tx('Удалить ключ эффекта…','Delete effect key…'),lambda:delete_effect_key(w))
     animation.addAction(tr('Камера / глубина'),lambda:camera(w))
     animation.addAction(tr('Пресеты'),lambda:presets(w))
     media=w.menuBar().addMenu(tx('Слой','Layer'))
@@ -89,6 +90,30 @@ def effect(w):
     if not ok:return
     v,ok=QInputDialog.getDouble(w,tr('Ключ эффекта'),f'{k} @ {w.t*w.p["duration"]:.2f}s',P.effects_at(l,w.t).get(k,P.DEFAULTS[k]),0,3 if k in ('brightness','contrast','saturation') else 80,2)
     if ok:w.checkpoint();l.setdefault('effect_keys',{}).setdefault(k,{})[str(w.t)]=v;w.refresh()
+def delete_effect_key(w):
+    from motion_ui import tx
+    layer=w.layer()
+    if not layer or w.view_only or w.busy:return
+    keys=layer.get('effect_keys',{})
+    choices=[(name,t) for name,track in keys.items() for t in sorted(track,key=float)]
+    title=tx('Удалить ключ эффекта','Delete effect key')
+    if not choices:
+        QMessageBox.information(w,title,tx('У слоя нет ключей эффектов.','No effect keys on this layer.'))
+        return
+    labels=[f"{i+1}. {name}  ·  {float(t)*w.p['duration']:.3f} s  ·  {keys[name][t]}"
+            for i,(name,t) in enumerate(choices)]
+    nearest=min(range(len(choices)),key=lambda i:abs(float(choices[i][1])-w.t))
+    label,ok=QInputDialog.getItem(w,title,layer['name'],labels,nearest,False)
+    if not ok:return
+    name,t=choices[labels.index(label)]
+    w.checkpoint()
+    del keys[name][t]
+    if not keys[name]:del keys[name]
+    if not keys:layer.pop('effect_keys')
+    w.canvas.cache.clear()
+    w.refresh()
+
+
 def camera(w):
     from camera_ui import CameraDialog
     if w.view_only or w.busy:return

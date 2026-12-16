@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import (
 )
 
 import engine as E
+import wake
 import motion as M
 from motion_ui import tx
 import effects as F
@@ -46,6 +47,12 @@ class ExportDialog(QDialog):
         has_animation = self.video_layers or self.particle_layers
         self.mode.addItem(tr('Native iOS · первый кадр') if has_animation else 'Native iOS', 'native')
         self.mode.addItem(tr('Advanced CAML · первый кадр') if has_animation else 'Advanced CAML', 'advanced')
+        custom_sleep=project.get('manual_ios_states') and any(
+            l['poses']['Sleep']!=l['poses']['Lock'] for l in project['layers'])
+        if wake.active(project) and self.video_layers and not M.active(project):
+            self.mode.setCurrentIndex(self.mode.findData('loop'))
+        elif wake.active(project) or (custom_sleep and not has_animation and not M.active(project)):
+            self.mode.setCurrentIndex(self.mode.findData('advanced'))
         form.addRow(tr('Режим'), self.mode)
 
         self.fps = QComboBox()
@@ -66,6 +73,10 @@ class ExportDialog(QDialog):
         self.compact.setChecked(True)
         self.compact.toggled.connect(self.update_summary)
         form.addRow(self.compact)
+        self.nested_rotation=QCheckBox(tx('Плавный поворот при свайпе · iOS','Smooth swipe rotation · iOS'))
+        self.nested_rotation.setChecked(True)
+        self.nested_rotation.toggled.connect(self.update_summary)
+        form.addRow(self.nested_rotation)
         self.estimate = QLabel()
         self.estimate.setWordWrap(True)
         layout.addWidget(self.estimate)
@@ -100,6 +111,11 @@ class ExportDialog(QDialog):
         self.export_button.setEnabled(True)
         self.estimate.setVisible(animated)
         self.compact.setVisible(motion)
+        supports_rotation=not motion and E.has_swipe_rotation(
+            LG.bake(self.project,endpoints_only=True) if self.project.get('layer_folders') else self.project)
+        self.nested_rotation.setText(tx('Вложенные слои для поворота','Nested layers for rotation') if mode=='advanced'
+                                     else tx('Плавный поворот при свайпе · iOS','Smooth swipe rotation · iOS'))
+        self.nested_rotation.setVisible(supports_rotation)
 
         if motion:
             size,groups,count,cost,valid = M.plan(self.project,fps,scale)
@@ -139,6 +155,20 @@ class ExportDialog(QDialog):
         if M.active(self.project) and not motion:
             notes.insert(0,tx('Этот режим не включает Motion. Выберите Motion выше.',
                               'Motion effects omitted. Choose Motion above to include them.'))
+        if wake.active(self.project):
+            notes.insert(0,tx('Wake · Sleep → Lock включён. Проверьте пробуждение на iPhone.',
+                              'Wake · Sleep → Lock included. Test on iPhone.') if mode in ('advanced','loop','pingpong','particle') or (supports_rotation and self.nested_rotation.isChecked()) else
+                         tx('Wake отключён. Выберите зацикливание для видео или Advanced CAML для первого кадра.',
+                            'Wake disabled. Use video loop or Advanced CAML for the first frame.'))
+        if supports_rotation and self.nested_rotation.isChecked() and mode=='advanced':
+            notes.insert(0,tx('Вложенные слои сохраняют ключи Advanced CAML. Для системного поворота выберите Native iOS.',
+                              'Nested layers retain Advanced CAML keys. Choose Native iOS for system rotation.'))
+        elif supports_rotation and self.nested_rotation.isChecked():
+            notes.insert(0,tx('Поворотом и переходами управляет iOS. Поза Sleep сохраняется. Задержка, длительность и траектория Wake не применяются.',
+                              'iOS controls rotation and timing. The Sleep pose is preserved. Custom Wake delay, duration and path are omitted.'))
+        elif mode in ('loop','pingpong','particle') and any(E.dynamic_rotation(l) for l in self.project['layers']):
+            notes.append(tx('Поворот Lock ↔ Home записывается ключами CAML. Проверьте свайп на iPhone.',
+                            'Lock ↔ Home rotation uses CAML keyframes. Test the swipe on iPhone.'))
         self.details.setPlainText('\n\n'.join(notes))
 
     def video_summary(self, mode, fps, scale):
