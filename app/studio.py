@@ -12,6 +12,7 @@ import engine as E
 import motion as M
 import motion_ui as MU
 import parent_ui as Parenting
+import wake_ui
 import puppet_ui
 import puppet
 import layer_groups as LG
@@ -23,7 +24,7 @@ import effects as F
 import professional as P
 import professional_ui as PU
 import resources as R
-import resources_ui as RUI
+from canvas_fx import CanvasTextures, Surfaces
 from resources_ui import ResourceList
 from pro_ui import Dual, EffectDialog, ParticleDialog
 import json, base64, zipfile, math
@@ -64,14 +65,24 @@ def read_project(path):
             if encoding=='cp1251':raise
 
 
-def write_project(path,project):
+def write_project(path,project,*,background=False):
     path=Path(path)
     tmp=None
     try:
         with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,
                                          suffix='.tmp',delete=False) as stream:
             tmp=Path(stream.name)
-            json.dump(project,stream,ensure_ascii=False,separators=(',',':'))
+            if background:
+                encoder=json.JSONEncoder(ensure_ascii=False,separators=(',',':'))
+                written=0
+                for chunk in encoder.iterencode(project):
+                    written+=stream.write(chunk)
+                    if written>=256*1024:
+                        # Give the GUI a turn between large, GIL-bound JSON strings.
+                        time.sleep(.002)
+                        written=0
+            else:
+                json.dump(project,stream,ensure_ascii=False,separators=(',',':'))
         tmp.replace(path)
         tmp=None
     finally:
@@ -187,7 +198,14 @@ class LayerList(QTreeWidget):
 class Canvas(QWidget):
     path_target = None
     def __init__(self,w):
-        super().__init__();self.w=w;self.setMinimumSize(250,260);self.setAcceptDrops(True);self.last=None;self.cache={};self.overscan_x=220;self.overscan_y=220;self.zoom=1.0;self.pan_x=0.0;self.pan_y=0.0;self.mode=None;self.anchor_drag=None;self.spin_pause={}
+        super().__init__();self.w=w;self.setMinimumSize(250,260);self.setAcceptDrops(True);self.last=None;self.cache=Surfaces(96*1024**2);self.overscan_x=220;self.overscan_y=220;self.zoom=1.0;self.pan_x=0.0;self.pan_y=0.0;self.mode=None;self.anchor_drag=None;self.spin_pause={}
+
+        self.effect_preview=None
+        self.textures=CanvasTextures()
+        self.refine=QTimer(self)
+        self.refine.setSingleShot(True)
+        self.refine.setInterval(130)
+        self.refine.timeout.connect(self.update)
 
     def current_padding(self):
         return (self.overscan_x,self.overscan_y) if self.w.show_overscan.isChecked() and not self.w.view_only else (0,0)
@@ -203,6 +221,7 @@ class Canvas(QWidget):
         px,py=self.current_padding();base=max(.01,min((self.width()-44)/(self.w.screen_size()[0]+2*px),(self.height()-32)/(self.w.screen_size()[1]+2*py)));self.zoom=1/base;self.center_view()
 
     def zoom_by(self,factor,anchor=None):
+        self.refine.start(130)
         old=self.zoom;new=max(0.05,min(30.0,old*factor))
         if abs(new-old)<1e-9:return
         if anchor is None:anchor=QPointF(self.width()/2,self.height()/2)
@@ -245,49 +264,65 @@ class Canvas(QWidget):
         if self.w.view_only or not self.w.show_overscan.isChecked():p.setClipRect(self.area)
         p.translate(stage_x,stage_y);p.scale(s,s)
         start,end,progress = self.w.motion_time()
+        playing=self.w.timer.isActive()
+        self.textures.interactive=playing or self.refine.isActive() or self.w.slider.isSliderDown()
+        density=s*self.devicePixelRatioF()
+        is_motion=self.w.view_only and M.active(self.w.p)
+        poses={}
+        heavy=sum(1 for layer in self.w.p['layers'] if not layer.get('hidden') and
+                  (layer.get('effect_keys') or layer.get('motion') or (layer.get('frames') and layer.get('effects'))))
+        self.textures.fx_limit=max(160,32*round(12/math.sqrt(max(1,heavy))))
         # Round to stable buckets so adding a layer doesn't invalidate all textures.
         count=max(1,len(self.w.p['layers']))
-        budget_edge=math.sqrt(20*1024**2/count)
-        preview_limit=max(256,128*int(budget_edge/128))
+        budget_edge=math.sqrt(16*1024**2/count)
+        preview_limit=max(128,128*int(budget_edge/128))
         for group in E.GROUPS:
             if group==E.CLOCK_DEPTH_GROUP and self.w.clock.isChecked() and ((self.w.b.currentText() if self.w.preview and self.w.t>=.5 else self.w.a.currentText() if self.w.preview else self.w.state.currentText()) in ('Lock','Locked','Sleep')):
                 p.setPen(QColor('white'));p.setFont(QFont('Sans Serif',48,QFont.Weight.Bold));p.drawText(QRectF(pad_x,pad_y+70,phone_w,95),Qt.AlignmentFlag.AlignCenter,'09:41')
             for i,l in M.ordered(self.w.p,group,progress,editor=not self.w.view_only):
                 if l['group']!=group or l.get('hidden') or not self.w.in_composition(l):continue
                 a,b,z,o,rot=self.w.display_pose(l);data=l['image'];frames=l.get('frames',[])
+                poses[id(l)]=(a,b,z,o,rot)
+                if self.effect_preview and self.effect_preview[0] is l:
+                    l=dict(l,effects=self.effect_preview[1],_editing_fx=True)
                 if self.w.view_only:a,b,z,o,rot=P.camera_pose(self.w.p,l,[a,b,z,o,rot],self.w.t)
-                custom = bool((self.w.view_only and M.active(self.w.p)) or l.get('is_null') or l.get('motion') or self.w.p.get('camera_shake'))
+                custom = bool(is_motion or l.get('is_null') or l.get('motion') or self.w.p.get('camera_shake'))
                 if custom:
                     p.save()
                     p.translate(pad_x,pad_y)
                     MU.draw_sprites(p,self.w.p,l,start,end,progress,s,self.w.open_folder is None,
-                                    self.w.view_only,self.spin_elapsed(l))
+                                    self.w.view_only,self.spin_elapsed(l),self.textures)
                     p.restore()
                 else:
-                    if frames:
-                        progress=self.w.t if self.w.preview else float(self.w.state.currentText() in ('Home','Unlock'));data=frames[E.video_frame_index(len(frames),progress)]
-                    if l.get('particles'):data=F.particle_at(l,self.w.t*self.w.p['duration'] if self.w.preview else 0,self.w.t if self.w.preview else 0)
-                    effects=P.effects_at(l,self.w.t)
-                    limit=max(preview_limit,2048) if i==self.w.sel and self.zoom>1 else preview_limit
-                    if l.get('effect_keys',{}).get('blur') and not l.get('mask') and set(effects)=={'blur'}:
-                        # Keep animated blur in memory; no PNG encoding during scrubbing.
-                        edge=min(limit,max(256,128*math.ceil(max(l['w'],l['h'])*z*s*self.devicePixelRatioF()/128)))
-                        radius=round(effects['blur'],2)
-                        key=('blur',hash(data),edge,radius)
-                        pix=self.cache.get(key)
-                        if pix is None:
-                            pix=QPixmap.fromImage(MU.qimage(F.preview_blur(data,edge,radius)))
-                            E.cache_pixmap(self.cache,key,pix)
-                    else:
-                        data=F.layer_image(dict(l,effects=effects),data)
-                        key=(hash(data),limit);pix=self.cache.get(key)
-                        if pix is None:
-                            pix=RUI.preview_pixmap(data,limit);E.cache_pixmap(self.cache,key,pix)
+                    # Skip raster work for invisible artwork but keep selection handles.
+                    radius=math.hypot(l['w'],l['h'])*z*s/2
+                    cx=self.area.x()+a*s
+                    cy=self.area.y()+(phone_h-b)*s
+                    clip=self.area if self.w.view_only or not self.w.show_overscan.isChecked() else self.rect()
+                    pix=None
+                    if o>0 and cx+radius>=clip.left() and cx-radius<=clip.right() and cy+radius>=clip.top() and cy-radius<=clip.bottom():
+                        index=None
+                        if frames:
+                            fraction=self.w.t if self.w.preview else float(self.w.state.currentText() in ('Home','Unlock'))
+                            index=E.video_frame_index(len(frames),fraction)
+                            data=frames[index]
+                        elapsed=self.w.t*self.w.p['duration'] if self.w.preview else 0
+                        limit=max(preview_limit,2048) if i==self.w.sel and self.zoom>1 else preview_limit
+                        size=min(limit,max(l['w'],l['h'])*z*density)
+                        if not (frames or l.get('particles') or l.get('effect_keys') or l.get('_editing_fx')):
+                            # Keep a single texture across Lock/Home scale changes and playback.
+                            size=limit
+                        ahead=None
+                        if playing and frames:
+                            stride=max(1,round(len(frames)/max(1,60*self.w.p['duration'])))
+                            ahead=(index,stride)
+                        pix=self.textures.image(l,self.w.t,self.w.p['duration'],size,cache=self.cache,
+                                                data=data,elapsed=elapsed,ahead=ahead)
                 p.save()
                 p.translate(pad_x+a,pad_y+phone_h-b)
                 p.rotate(-rot)
                 r=QRectF(-l['w']*z/2,-l['h']*z/2,l['w']*z,l['h']*z)
-                if not custom:
+                if not custom and pix is not None:
                     p.setOpacity(o)
                     p.drawPixmap(r,pix,QRectF(pix.rect()))
                     p.setOpacity(1)
@@ -348,21 +383,20 @@ class Canvas(QWidget):
             if geometry:
                 x,y,cw,ch,radius=geometry
                 p.save();p.setClipRect(self.area);p.translate(self.area.topLeft());p.scale(s,s);p.setPen(Qt.PenStyle.NoPen);p.setBrush(themes.color('#08090d'));p.drawRoundedRect(QRectF(x,y,cw,ch),radius,radius);p.restore()
-        if not self.w.view_only and self.w.show_map.isChecked():self.draw_map(p)
+        if not self.w.view_only and self.w.show_map.isChecked():self.draw_map(p,poses)
         p.end()
 
-    def draw_map(self,p):
+    def draw_map(self,p,poses):
         box=QRectF(self.width()-150,12,138,108);p.fillRect(box,themes.color('#20212d'));p.setPen(themes.color('#59536b'));p.drawRect(box)
         bounds=QRectF(-220,-220,self.w.screen_size()[0]+440,self.w.screen_size()[1]+440)
+        rects=[]
         for l in self.w.p['layers']:
             if l.get('hidden') or not self.w.in_composition(l):continue
-            x,y,z,o,rot=self.w.display_pose(l);r=QRectF(x-l['w']*z/2,self.w.screen_size()[1]-y-l['h']*z/2,l['w']*z,l['h']*z);bounds=bounds.united(r)
+            x,y,z,o,rot=poses[id(l)] if id(l) in poses else self.w.display_pose(l);r=QRectF(x-l['w']*z/2,self.w.screen_size()[1]-y-l['h']*z/2,l['w']*z,l['h']*z);bounds=bounds.united(r);rects.append(r)
         k=min(126/bounds.width(),96/bounds.height());ox=box.center().x()-bounds.center().x()*k;oy=box.center().y()-bounds.center().y()*k
         def mapped(r):return QRectF(ox+r.x()*k,oy+r.y()*k,r.width()*k,r.height()*k)
         p.save();p.setClipRect(box);p.setPen(themes.color('#8f80b4'))
-        for l in self.w.p['layers']:
-            if l.get('hidden') or not self.w.in_composition(l):continue
-            x,y,z,o,rot=self.w.display_pose(l);p.drawRect(mapped(QRectF(x-l['w']*z/2,self.w.screen_size()[1]-y-l['h']*z/2,l['w']*z,l['h']*z)))
+        for rect in rects:p.drawRect(mapped(rect))
         p.setPen(QPen(themes.color('#e5d7ff'),2));p.drawRect(mapped(QRectF(0,0,self.w.screen_size()[0],self.w.screen_size()[1])));p.setPen(QPen(themes.color('#6f9fd5'),1,Qt.PenStyle.DashLine));p.drawRect(mapped(QRectF(-self.area.x()/self.s,-self.area.y()/self.s,self.width()/self.s,self.height()/self.s)));p.restore()
         self.map_transform=(box,k,ox,oy)
 
@@ -465,6 +499,7 @@ class Canvas(QWidget):
         self.update()
 
     def mouseMoveEvent(self,e):
+        if e.buttons():self.refine.start(130)
         if self.path_target is not None and self.stroke:
             if (self.stroke[-1]-e.position()).manhattanLength()>2:
                 self.stroke.append(e.position())
@@ -618,14 +653,13 @@ class Timeline(QWidget):
     def seek(self,e):
         x0, span = self.ruler()
         value = int(1000 * max(0, min(1, (e.position().x() - x0) / span)))
-        self.w.slider.setValue(value)
-        self.w.scrub(value)
+        self.w.seek_time(value)
 
 class Studio(QMainWindow):
     ffmpeg_path=staticmethod(ffmpeg_path)
     def __init__(self):
         super().__init__();self.p=fresh();self.sel=-1;self.t=0;self.preview=True;self.view_only=False;self.history=[];self.future=[];self.jobs=queue.Queue();self.busy=False;self.last_export='';self.pen_points=None;self.layer_icons={};self.selected_folder=None;self.open_folder=None
-        self.setWindowTitle('Tendies Studio 9.2.1 Stable • Alive')
+        self.setWindowTitle('Tendies Studio 9.2.2 Stable • Alive')
         self.resize(1280, 800)
         self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
                             QMainWindow.DockOption.AllowNestedDocks)
@@ -648,7 +682,7 @@ class Studio(QMainWindow):
         for widget in (self.progress_label, self.progress_bar, self.cancel_button):
             self.statusBar().addPermanentWidget(widget)
             widget.hide()
-        self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.PreciseTimer);self.timer.timeout.connect(self.tick);self.poller=QTimer(self);self.poller.timeout.connect(self.poll);self.poller.start(100);self.auto=QTimer(self);self.auto.timeout.connect(self.autosave);self.auto.start(60000)
+        self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.PreciseTimer);self.timer.timeout.connect(self.tick);self.poller=QTimer(self);self.poller.timeout.connect(self.poll);self.poller.start(100);self.auto=QTimer(self);self.auto.timeout.connect(self.schedule_autosave);self.auto.start(60000)
         for key,fn in [('Escape',self.cancel_pen),('Ctrl+Z',self.undo),('Ctrl+Y',self.redo),('Ctrl+S',self.save),('Ctrl+O',self.open),('Ctrl+0',lambda:self.canvas.center_view(True)),('Ctrl+=',lambda:self.canvas.zoom_by(1.12)),('Ctrl+-',lambda:self.canvas.zoom_by(1/1.12)),('F11',lambda:self.showNormal() if self.isFullScreen() else self.showFullScreen())]:
             ac=QAction(self);ac.setProperty("shortcut_name",key);ac.setShortcut(QKeySequence(key));ac.triggered.connect(fn);self.addAction(ac)
         self.mode_switch.currentIndexChanged.connect(self.switch_mode)
@@ -696,6 +730,9 @@ class Studio(QMainWindow):
         project_bar.addWidget(spacer)
         self.search_button=QPushButton()
         project_bar.addWidget(self.search_button)
+        self.wake_action=project_bar.addAction('Wake',lambda:wake_ui.edit(self))
+        self.wake_action.setShortcut(QKeySequence('F9'))
+        self.wake_action.setToolTip(MU.tx('Пробуждение экрана (F9)','Wake Animation (F9)'))
         self.puppet_action=project_bar.addAction('Puppet',lambda:puppet_ui.open_editor(self))
         self.puppet_action.setShortcut(QKeySequence('F8'))
         self.puppet_action.setToolTip(MU.tx('Деформация изображения (F8)','Puppet Tool (F8)'))
@@ -957,6 +994,7 @@ class Studio(QMainWindow):
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 1000)
         self.slider.valueChanged.connect(self.scrub)
+        self.slider.sliderReleased.connect(lambda:self.canvas.refine.start(1))
         bottom.addWidget(self.slider)
         self.track = Timeline(self)
         tracks = QScrollArea()
@@ -1076,6 +1114,11 @@ class Studio(QMainWindow):
             return
         super().closeEvent(event)
         if event.isAccepted():
+            self.canvas.textures.close()
+            if self._save_pool:
+                self._save_pool.shutdown(wait=True)
+                self._save_pool=None
+                self.check_autosave()
             self.workspace_settings.setValue('workspace/geometry', self.saveGeometry())
             self.workspace_settings.setValue('workspace/docks', self.saveState(8))
 
@@ -1098,7 +1141,7 @@ class Studio(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:self.error('File not found: '+name)
     def about_release(self):
-        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.2.1 Stable • Alive');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
+        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.2.2 Stable • Alive');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
     def init_assets(self):
         self.asset_dock, layout = self.workspace_dock('assetsDock', 'Ресурсы', Qt.DockWidgetArea.LeftDockWidgetArea)
         self.asset_list = ResourceList(self)
@@ -1183,6 +1226,7 @@ class Studio(QMainWindow):
             MU.end_path(self.canvas,False)
         self.view_only=bool(index);self.pen_points=None;self.canvas.last=None;self.canvas.mode=None
         self.timer.stop();self.preview=self.view_only or self.preview;self.canvas.fit_view()
+        self.wake_action.setEnabled(not self.view_only)
         self.camera_action.setEnabled(not self.view_only)
         for w in self.edit_controls+self.edit_buttons:w.setEnabled(not self.view_only)
 
@@ -1208,6 +1252,7 @@ class Studio(QMainWindow):
         menu.addAction(MU.tx('Привязка слоя…','Parent layer…'),lambda:Parenting.settings(self))
         if self.layer() and M.parent_of(self.p,self.layer()):
             menu.addAction(MU.tx('Отвязать','Unparent'),lambda:Parenting.apply(self,None))
+        menu.addAction('Wake Animation · F9',lambda:wake_ui.edit(self))
         if puppet.supported(self.layer()):menu.addAction('Puppet Tool · F8',lambda:puppet_ui.open_editor(self))
         MU.tools(self,menu.addMenu('Motion'))
         if len(indices) >= 2 and self.open_folder is None:
@@ -1332,7 +1377,21 @@ class Studio(QMainWindow):
         l=self.layer()
         if not l:return self.error(tr('Выбери слой'))
         d=EffectDialog(self,l)
-        if d.exec():self.checkpoint();l['effects']=d.result_values();self.refresh()
+        def preview(*_):
+            self.canvas.effect_preview=(l,d.result_values())
+            self.canvas.refine.start(130)
+            self.canvas.update()
+        for field in d.values.values():field.valueChanged.connect(preview)
+        d.invert.toggled.connect(preview)
+        try:
+            if d.exec():
+                self.checkpoint()
+                l['effects']=d.result_values()
+                self.refresh()
+        finally:
+            self.canvas.effect_preview=None
+            self.canvas.update()
+            d.deleteLater()
     def start_pen(self):
         if not self.layer():return self.error(tr('Выбери слой'))
         self.stop();self.dual.hide();self.canvas.show();self.pen_points=[];self.pen_id=self.layer()['id'];self.statusBar().showMessage(tr('Перо: кликай по контуру слоя, затем нажми Замкнуть'))
@@ -1355,7 +1414,7 @@ class Studio(QMainWindow):
         if hasattr(self,'zoom_info'):self.zoom_info.setText(f'{int(round(self.canvas.zoom*100))}% Fit')
     def layer(self):return self.p['layers'][self.sel] if 0<=self.sel<len(self.p['layers']) else None
     def checkpoint(self):self.history.append(copy.deepcopy(self.p));self.history=self.history[-25:];self.future.clear()
-    def restore(self,p):self.pen_points=None;self.p=p;self.selected_folder=None;self.open_folder=None;[E.normalize_rotation(l) for l in p['layers']];self.p.setdefault("device",D.DEFAULT);self.sync_states();self.update_device();self.sel=-1;self.preview=True;self.t=0;self.slider.blockSignals(True);self.slider.setValue(0);self.slider.blockSignals(False);self.timer.stop();self.reset_transition();self.title.setText(p['name']);[v.blockSignals(True) for v in self.params.values()];[v.setValue(p[k]) for k,v in self.params.items()];[v.blockSignals(False) for v in self.params.values()];self.refresh();self.update_zoom_label()
+    def restore(self,p):self.canvas.textures.reset();self.canvas.cache.clear();self.pen_points=None;self.p=p;self.selected_folder=None;self.open_folder=None;[E.normalize_rotation(l) for l in p['layers']];self.p.setdefault("device",D.DEFAULT);self.sync_states();self.update_device();self.sel=-1;self.preview=True;self.t=0;self.slider.blockSignals(True);self.slider.setValue(0);self.slider.blockSignals(False);self.timer.stop();self.reset_transition();self.title.setText(p['name']);[v.blockSignals(True) for v in self.params.values()];[v.setValue(p[k]) for k,v in self.params.items()];[v.blockSignals(False) for v in self.params.values()];self.refresh();self.update_zoom_label()
     def undo(self):
         if self.view_only:return
         if self.history:self.future.append(copy.deepcopy(self.p));self.restore(self.history.pop())
@@ -1605,7 +1664,7 @@ class Studio(QMainWindow):
             if a.currentText()==b.currentText():return self.error(tr('Выбери два разных состояния'))
             self.a.setCurrentText(a.currentText());self.b.setCurrentText(b.currentText());self.transition_label.setText(a.currentText().upper()+' → '+b.currentText().upper());self.go_time(0)
     def go_time(self,v):
-        self.timer.stop();self.slider.setValue(v);self.scrub(v)
+        self.timer.stop();self.seek_time(v)
     def graph(self):
         l=self.transform_target()
         if not l or self.view_only:return
@@ -1726,12 +1785,26 @@ class Studio(QMainWindow):
         self.track.update()
     def state_change(self,*_):self.preview=False;self.timer.stop();self.fields();self.canvas.update()
     def transition_change(self,*_):self.scrub(self.slider.value())
-    def scrub(self,v):self.t=v/1000;self.preview=True;self.fields();self.canvas.update();self.track.update()
+    def scrub(self,v):
+        self.t=v/1000
+        self.preview=True
+        self.canvas.refine.start(130)
+        self.time_label.setText(f"{self.t * self.p['duration']:.2f} s")
+        target=self.transform_target()
+        if target:
+            for k,value in zip(('x','y','scale','opacity','rotation'),self.pose(target)):
+                self.spins[k].setValue(value)
+        self.canvas.update()
+        self.track.update()
+    def seek_time(self,value):
+        if self.slider.value()==value:self.scrub(value)
+        else:self.slider.setValue(value)
+
     def step_frame(self,d):
-        self.timer.stop();self.slider.setValue(max(0,min(1000,self.slider.value()+d*max(1,round(1000/(30*self.p['duration']))))));self.scrub(self.slider.value())
+        self.timer.stop();self.seek_time(max(0,min(1000,self.slider.value()+d*max(1,round(1000/(30*self.p['duration']))))))
     def play(self):self.mode_switch.setCurrentIndex(1);self.sync();self.start=time.monotonic();self.timer.start(16)
     def tick(self):
-        t=min(1,(time.monotonic()-self.start)/self.p['duration']);self.slider.setValue(int(t*1000));self.scrub(int(t*1000))
+        t=min(1,(time.monotonic()-self.start)/self.p['duration']);self.slider.setValue(int(t*1000))
         if t>=1:
             if self.loop.isChecked():self.start=time.monotonic()
             else:self.timer.stop()
@@ -1830,16 +1903,41 @@ class Studio(QMainWindow):
         if f:
             try:write_project(f,self.p);self.statusBar().showMessage(tr('Сохранено: ')+f)
             except Exception as e:self.error(e)
-    def autosave(self):
-        if self.p['layers'] or self.p.get('assets'):
-            try:
-                self.sync_states()
-                d=data_dir()
-                d.mkdir(parents=True,exist_ok=True)
-                write_project(d/'autosave.xsibn',self.p)
-            except Exception as e:
-                self.statusBar().showMessage(tr('Автосохранение')+' · '+type(e).__name__+' '+str(e))
-                report_exception(*sys.exc_info())
+    _save_pool=None
+    _saving=None
+
+    def schedule_autosave(self):
+        self.autosave(background=True)
+
+    def check_autosave(self):
+        if self._saving is None or not self._saving.done():return
+        task,self._saving=self._saving,None
+        try:task.result()
+        except Exception as e:
+            self.statusBar().showMessage(tr('Автосохранение')+' · '+str(e))
+            report_exception(*sys.exc_info())
+
+    def autosave(self,*,background=False):
+        if not (self.p['layers'] or self.p.get('assets')):return
+        if self._saving and not self._saving.done():return
+        self.check_autosave()
+        try:
+            self.sync_states()
+            folder=data_dir()
+            folder.mkdir(parents=True,exist_ok=True)
+            target=folder/'autosave.xsibn'
+            if background:
+                from concurrent.futures import ThreadPoolExecutor
+                if self._save_pool is None:
+                    self._save_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='autosave')
+                # Only mutable project data is copied. Immutable frame strings are shared.
+                self._saving=self._save_pool.submit(write_project,target,copy.deepcopy(self.p),background=True)
+            else:
+                write_project(target,self.p)
+        except Exception as e:
+            self.statusBar().showMessage(tr('Автосохранение')+' · '+type(e).__name__+' '+str(e))
+            report_exception(*sys.exc_info())
+
     def import_tendies(self):
         if self.busy or self.view_only:
             return
@@ -1931,6 +2029,7 @@ class Studio(QMainWindow):
             self.show_job_progress()
 
     def poll(self):
+        self.check_autosave()
         if self.busy:
             self.show_job_progress()
         try:k,v=self.jobs.get_nowait()
@@ -2071,4 +2170,4 @@ class Studio(QMainWindow):
 
 if __name__=='__main__':
     sys.excepthook=report_exception
-    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.2.1');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())
+    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.2.2');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())

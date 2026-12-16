@@ -309,7 +309,7 @@ def texture(im, m, u, phase):
     return im
 
 
-def sprites(p, l, a, b, t, density, grouped=True, camera=True, elapsed=None):
+def sprites(p, l, a, b, t, density, grouped=True, camera=True, elapsed=None, *, preview=None):
     """Yield the same RGBA artwork and logical poses for Qt and offline export."""
     import professional as P
     m = l.get('motion', {})
@@ -324,8 +324,11 @@ def sprites(p, l, a, b, t, density, grouped=True, camera=True, elapsed=None):
         if v[3] <= 0:
             continue
         x,y,z,o,r = v
-        src = E.decode(P.frame_image(l,u,p['duration']))
         width,height = l['w']*z,l['h']*z
+        if preview is None:
+            src = E.decode(P.frame_image(l,u,p['duration']))
+        else:
+            src = preview.image(l,u,p['duration'],min(2048,max(width,height)*density))
         ratio = min(1,max(width*density/src.width,height*density/src.height))
         if ratio < .9:
             src = src.resize((max(1,round(src.width*ratio)),max(1,round(src.height*ratio))),Image.Resampling.BILINEAR)

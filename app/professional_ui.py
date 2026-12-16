@@ -20,6 +20,7 @@ def tools(w):
         tx('Автоматическое обновление пока недоступно.','Automatic updates are currently unavailable.')))
     animation=w.menuBar().addMenu(tx('Анимация','Animation'))
     import motion_ui
+    animation.addAction(w.wake_action)
     animation.addAction('Motion Studio…',lambda:motion_ui.edit(w))
     animation.addAction(tr('Графики отдельных свойств'),lambda:curves(w))
     animation.addAction(tr('Ключ эффекта'),lambda:effect(w))

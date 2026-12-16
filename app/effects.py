@@ -4,23 +4,16 @@ from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageChops
 import engine as E
 from job_control import no_cancel
 
-@functools.lru_cache(maxsize=2)
-def _blur_source(data,edge):
-    im=E.decode(data)
-    original=max(im.size)
-    if original>edge:
-        im=im.resize(tuple(max(1,round(n*edge/original)) for n in im.size),Image.Resampling.BILINEAR)
-    return im,max(im.size)/original
-
-
-def preview_blur(data,edge,radius):
-    im,ratio=_blur_source(data,edge)
-    return im.filter(ImageFilter.GaussianBlur(radius*ratio)) if radius else im
-
-
 @functools.lru_cache(maxsize=24)
 def render(data, blur=0, brightness=1, contrast=1, saturation=1, glow=0, mask=(), feather=0, invert=False):
-    im=E.decode(data); alpha=im.getchannel('A'); rgb=im.convert('RGB')
+    im=color_mask(E.decode(data),brightness,contrast,saturation,mask,feather,invert)
+    return base64.b64encode(E.png(blur_glow(im,blur,glow))).decode()
+
+
+def color_mask(im,brightness,contrast,saturation,mask,feather,invert):
+    if not mask and brightness==contrast==saturation==1:
+        return im
+    alpha=im.getchannel('A'); rgb=im.convert('RGB')
     for cls,v in [(ImageEnhance.Brightness,brightness),(ImageEnhance.Contrast,contrast),(ImageEnhance.Color,saturation)]:
         if v!=1:rgb=cls(rgb).enhance(v)
     im=rgb.convert('RGBA');im.putalpha(alpha)
@@ -30,11 +23,14 @@ def render(data, blur=0, brightness=1, contrast=1, saturation=1, glow=0, mask=()
         if feather:m=m.filter(ImageFilter.GaussianBlur(feather))
         if invert:m=ImageChops.invert(m)
         im.putalpha(ImageChops.multiply(alpha,m))
-    del alpha
+    return im
+
+
+def blur_glow(im,blur,glow):
     if blur:im=im.filter(ImageFilter.GaussianBlur(blur))
     if glow:
         halo=Image.new('RGBA',im.size,(190,166,255,0));halo.putalpha(im.getchannel('A').filter(ImageFilter.GaussianBlur(glow)));im=Image.alpha_composite(halo,im)
-    return base64.b64encode(E.png(im)).decode()
+    return im
 
 def layer_image(l,data=None,*,cache=True):
     data=data or l['image'];f=l.get('effects',{});m=l.get('mask',[])
@@ -64,8 +60,12 @@ def particle_index(layer, elapsed, progress):
 
 @functools.lru_cache(maxsize=24)
 def particles(kind,count,seed,speed,size,t,texture=None,period=0):
+    return base64.b64encode(E.png(particle_surface(kind,count,seed,speed,size,t,texture,period))).decode()
+
+
+def particle_surface(kind,count,seed,speed,size,t,texture=None,period=0):
     im=Image.new('RGBA',PARTICLE_SIZE);d=ImageDraw.Draw(im);r=random.Random(seed)
-    sprite = E.decode(texture) if kind == 'Custom' and texture else None
+    sprite = E.decode(texture).copy() if kind == 'Custom' and texture else None
     if sprite:
         sprite.thumbnail((size * 8, size * 8), Image.Resampling.LANCZOS)
     for _ in range(count):
@@ -92,7 +92,7 @@ def particles(kind,count,seed,speed,size,t,texture=None,period=0):
         else:
             color=(255,255,255,alpha) if kind=='Snow' else (218,190,255,alpha) if kind=='Stars' else (255,165,85,alpha)
             d.ellipse((x-rad,y-rad,x+rad,y+rad),fill=color)
-    return base64.b64encode(E.png(im)).decode()
+    return im
 
 def particle_image(l,t=0):
     f=l['particles']

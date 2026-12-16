@@ -404,10 +404,10 @@ def end_path(canvas,apply):
     canvas.update()
 
 
-def draw_sprites(painter,project,layer,a,b,t,density,grouped,camera,elapsed):
+def draw_sprites(painter,project,layer,a,b,t,density,grouped,camera,elapsed,textures=None):
     h = D.size(project)[1]
     for im,(x,y,width,height,opacity,angle) in M.sprites(
-            project,layer,a,b,t,min(density,2),grouped,camera,elapsed):
+            project,layer,a,b,t,min(density,2),grouped,camera,elapsed,preview=textures):
         painter.save()
         painter.translate(x,h-y)
         painter.rotate(-angle)

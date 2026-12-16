@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="72" height="72" alt="Tendies Studio icon">
 </p>
 
-<h1 align="center">Tendies Studio 9.2.1 Stable</h1>
+<h1 align="center">Tendies Studio 9.2.2 Stable</h1>
 
 <p align="center">
   A desktop editor for animated iPhone wallpapers.<br>
@@ -14,6 +14,8 @@
   · <a href="docs/QUICKSTART_EN.md">Quick start</a>
   · <a href="docs/QUICKSTART_RU.md">Инструкция на русском</a>
 </p>
+
+**9.2.2** · Faster canvas playback, live effect previews and background autosaves. [Release notes](RELEASE-9.2.2.md)
 
 **9.2.1 bug fixes** · Smoother swipe rotation and safer autosaves. [Release notes](RELEASE-9.2.1.md)
 
