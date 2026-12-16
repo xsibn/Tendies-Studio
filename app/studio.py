@@ -537,10 +537,10 @@ class Canvas(QWidget):
             v[:2]=self.raw_pose[:2]
             if not parent and self.w.snap.isChecked() and not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
                 l=self.w.transform_target();hx,hy=MU.extents(l,v)
+                guides=MU.snap_axes(self.w,(hx,hy)) if child else ([],[])
                 for axis,limit,half in [(0,self.w.screen_size()[0],hx),(1,self.w.screen_size()[1],hy)]:
                     targets=[0,limit/2,limit,half,limit-half]
-                    if self.w.layer():
-                        targets.extend(MU.snap_targets(self.w,axis,half))
+                    targets.extend(guides[axis])
                     nearest=min(targets,key=lambda t:abs(t-v[axis]))
                     if abs(nearest-v[axis])*self.s<8:v[axis]=nearest
             self.w.fields();self.w.track.update();self.update()
@@ -590,7 +590,13 @@ class Timeline(QWidget):
         divisions = max(2, min(10, int(span / 64)))
         for i in range(divisions + 1):
             x=x0+span*i/divisions;p.setPen(themes.color('#323440'));p.drawLine(QPointF(x,20),QPointF(x,self.height()));p.setPen(themes.color('#a8a6bb'));p.drawText(QRectF(x-46,0,92,20),Qt.AlignmentFlag.AlignCenter, f'{self.w.a.currentText().upper()} · 0' if i==0 else f'{self.w.b.currentText().upper()} · {self.w.p["duration"]:.2f}' if i==divisions else f'{self.w.p["duration"]*i/divisions:.2f}')
-        for row,item in enumerate(self.w.layers.visible_rows()):
+        rows=self.w.layers.visible_rows()
+        first=max(0,(e.rect().top()-46+24)//25)
+        end=min(len(rows),(e.rect().bottom()-23)//25+1)
+        transition=self.w.transition()
+        marker=themes.color('#c9b9ef')
+        for row in range(first,end):
+            item=rows[row]
             y = 34 + row*25
             index = item.data(0, LayerList.role)
             if isinstance(index,str):
@@ -617,8 +623,10 @@ class Timeline(QWidget):
                 p.fillRect(QRectF(x0+delay*span,y-3,span*(1-delay),6),QColor(l.get('label_color') or '#9983c6'))
             if l.get('frames'):
                 length=len(l['frames'])/l.get('video_fps',12);fraction=min(1,length/self.w.p['duration']);p.fillRect(QRectF(x0,y-9,span*fraction,18),themes.color('#546986'));p.setPen(QColor('#fff'));p.drawText(QRectF(x0+8,y-9,max(0,span*fraction-16),18),Qt.AlignmentFlag.AlignCenter,f'VIDEO · {length:.2f} s')
-            for t in [0,1]+[float(k) for k in l.get('keys',{}).get(self.w.transition(),{})]:
-                x=x0+t*span;p.save();p.translate(x,y);p.rotate(45);p.fillRect(QRectF(-4,-4,8,8),themes.color('#c9b9ef'));p.restore()
+            for t in [0,1]+[float(k) for k in l.get('keys',{}).get(transition,{})]:
+                x=x0+t*span
+                if x+6<e.rect().left() or x-6>e.rect().right():continue
+                p.save();p.translate(x,y);p.rotate(45);p.fillRect(QRectF(-4,-4,8,8),marker);p.restore()
         p.setPen(QPen(themes.color('#e6d9ff'),2));x=x0+self.w.t*span;p.drawLine(QPointF(x,20),QPointF(x,self.height()));p.end()
     def ruler(self):
         label_width = min(145, max(64, self.width() // 4))
@@ -659,7 +667,7 @@ class Studio(QMainWindow):
     ffmpeg_path=staticmethod(ffmpeg_path)
     def __init__(self):
         super().__init__();self.p=fresh();self.sel=-1;self.t=0;self.preview=True;self.view_only=False;self.history=[];self.future=[];self.jobs=queue.Queue();self.busy=False;self.last_export='';self.pen_points=None;self.layer_icons={};self.selected_folder=None;self.open_folder=None
-        self.setWindowTitle('Tendies Studio 9.2.2 Stable • Alive')
+        self.setWindowTitle('Tendies Studio 9.2.3 Stable • Alive')
         self.resize(1280, 800)
         self.setDockOptions(QMainWindow.DockOption.AllowTabbedDocks |
                             QMainWindow.DockOption.AllowNestedDocks)
@@ -1123,7 +1131,14 @@ class Studio(QMainWindow):
             self.workspace_settings.setValue('workspace/docks', self.saveState(8))
 
     def phone_preview(self):
-        self.sync();self.stop();PhoneDialog(self,self.p).exec();self.update_device();self.canvas.update();self.dual.update()
+        self.sync()
+        self.stop()
+        dialog=PhoneDialog(self,self.p)
+        try:dialog.exec()
+        finally:dialog.deleteLater()
+        self.update_device()
+        self.canvas.update()
+        self.dual.update()
     def release_menu(self):
         help_menu=self.menuBar().addMenu('Help / Справка')
         help_menu.addAction('About / О программе',self.about_release)
@@ -1141,7 +1156,7 @@ class Studio(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         else:self.error('File not found: '+name)
     def about_release(self):
-        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.2.2 Stable • Alive');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
+        d=QMessageBox(self);d.setWindowTitle('Tendies Studio');d.setIconPixmap(QPixmap(str(ASSETS/'icon.png')).scaled(96,96,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));d.setText('Tendies Studio 9.2.3 Stable • Alive');d.setInformativeText('Publisher: XSIBN\nNative iOS export • Windows / Linux\nUnofficial editor; not affiliated with Apple.\nPython, Qt and FFmpeg are bundled in the Windows build.\nKnown issue: iOS dark/tinted appearance may flicker.');d.exec()
     def init_assets(self):
         self.asset_dock, layout = self.workspace_dock('assetsDock', 'Ресурсы', Qt.DockWidgetArea.LeftDockWidgetArea)
         self.asset_list = ResourceList(self)
@@ -1413,14 +1428,20 @@ class Studio(QMainWindow):
     def update_zoom_label(self):
         if hasattr(self,'zoom_info'):self.zoom_info.setText(f'{int(round(self.canvas.zoom*100))}% Fit')
     def layer(self):return self.p['layers'][self.sel] if 0<=self.sel<len(self.p['layers']) else None
-    def checkpoint(self):self.history.append(copy.deepcopy(self.p));self.history=self.history[-25:];self.future.clear()
-    def restore(self,p):self.canvas.textures.reset();self.canvas.cache.clear();self.pen_points=None;self.p=p;self.selected_folder=None;self.open_folder=None;[E.normalize_rotation(l) for l in p['layers']];self.p.setdefault("device",D.DEFAULT);self.sync_states();self.update_device();self.sel=-1;self.preview=True;self.t=0;self.slider.blockSignals(True);self.slider.setValue(0);self.slider.blockSignals(False);self.timer.stop();self.reset_transition();self.title.setText(p['name']);[v.blockSignals(True) for v in self.params.values()];[v.setValue(p[k]) for k,v in self.params.items()];[v.blockSignals(False) for v in self.params.values()];self.refresh();self.update_zoom_label()
+    def checkpoint(self):self.history.append(E.history_snapshot(self.p));self.history=self.history[-25:];self.future.clear()
+    def restore(self,p,*,history=False):
+        if not history:
+            self.canvas.textures.reset()
+            self.canvas.cache.clear()
+            self.dual.cache.clear()
+            self.dual.textures.reset()
+        self.pen_points=None;self.p=p;self.selected_folder=None;self.open_folder=None;[E.normalize_rotation(l) for l in p['layers']];self.p.setdefault("device",D.DEFAULT);self.sync_states();self.update_device();self.sel=-1;self.preview=True;self.t=0;self.slider.blockSignals(True);self.slider.setValue(0);self.slider.blockSignals(False);self.timer.stop();self.reset_transition();self.title.setText(p['name']);[v.blockSignals(True) for v in self.params.values()];[v.setValue(p[k]) for k,v in self.params.items()];[v.blockSignals(False) for v in self.params.values()];self.refresh();self.update_zoom_label()
     def undo(self):
         if self.view_only:return
-        if self.history:self.future.append(copy.deepcopy(self.p));self.restore(self.history.pop())
+        if self.history:self.future.append(E.history_snapshot(self.p));self.restore(self.history.pop(),history=True)
     def redo(self):
         if self.view_only:return
-        if self.future:self.history.append(copy.deepcopy(self.p));self.restore(self.future.pop())
+        if self.future:self.history.append(E.history_snapshot(self.p));self.restore(self.future.pop(),history=True)
     def refresh(self):
         if self.canvas.path_target is not None:
             MU.end_path(self.canvas,False)
@@ -1496,7 +1517,7 @@ class Studio(QMainWindow):
         self.layers.blockSignals(False)
         self.group_button.setEnabled(self.open_folder is None and len(self.layers.selected_layers()) >= 2)
         self.update_layer_tracks()
-        self.fields()
+        self.fields(synced=True)
         if any(self.in_composition(layer) and not layer.get('hidden') and spin_rpm(layer)
                for layer in self.p['layers']):
             if not self.image_motion_timer.isActive():
@@ -1683,8 +1704,8 @@ class Studio(QMainWindow):
         if self.t<=0:return l['poses'][self.a.currentText()]
         if self.t>=1:return l['poses'][self.b.currentText()]
         v=list(self.pose(l));return l.setdefault('keys',{}).setdefault(self.transition(),{}).setdefault(str(round(self.t,3)),v)
-    def fields(self):
-        self.sync_states()
+    def fields(self,*,synced=False):
+        if not synced:self.sync_states()
         l=self.layer()
         self.whip.setEnabled(bool(l))
         self.parent_button.setEnabled(bool(l))
@@ -2170,4 +2191,4 @@ class Studio(QMainWindow):
 
 if __name__=='__main__':
     sys.excepthook=report_exception
-    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.2.2');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())
+    app=QApplication(sys.argv);app.setApplicationName('Tendies Studio');app.setApplicationVersion('9.2.3');app.setOrganizationName('XSIBN');app.setStyle('Fusion');app.setWindowIcon(QIcon(str(ASSETS/'icon.png')));app.setStyleSheet(STYLE);w=Studio();w.show();sys.exit(app.exec())

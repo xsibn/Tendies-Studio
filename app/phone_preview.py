@@ -1,5 +1,6 @@
 """Interactive preview of exported poses; system chrome is simulated, never exported."""
-import copy,time,math,base64
+import copy,time,math
+from canvas_fx import CanvasTextures, Surfaces
 import themes
 import motion as M
 import motion_ui as MU
@@ -13,33 +14,43 @@ import layer_groups as LG
 from image_motion import spun_pose, spin_rpm
 
 def native_scene(project):
-    p=LG.bake(copy.deepcopy(project),endpoints_only=True);p['manual_ios_states']=False
-    scene=E.stable_project(E.synchronize_ios_states(F.baked_project(p)))
-    original={l['id']:l for l in p['layers']}
-    for l in scene['layers']:
-        src=original[l['id']]
-        if src.get('frames'):
-            angle=E.pose5(src,src['poses']['Lock'])[4] if not E.caml_rotation(src) else 0
-            frames=[F.layer_image(src,f) for f in src['frames']]
-            if angle:frames=[base64.b64encode(E.png(E.decode(f).rotate(angle,E.Image.Resampling.BICUBIC,expand=True))).decode() for f in frames]
-            l['frames']=frames
-        elif F.particle_mode(src) != 'static':
-            l['particle_rotation'] = E.pose5(src,src['poses']['Lock'])[4] if not E.caml_rotation(src) else 0
-    return scene
+    # Keep authored textures intact. Effects and rotation are applied only
+    # to the displayed frame, not transcoded for the whole clip at startup.
+    scene=LG.bake(copy.deepcopy(project),endpoints_only=True)
+    scene['manual_ios_states']=False
+    scene['layers']=[l for l in scene['layers'] if not l.get('hidden') and not l.get('is_null')]
+    for layer in scene['layers']:
+        layer.pop('effect_keys',None)  # Native export uses static effects.
+        E.normalize_rotation(layer)
+    return E.sync_ios_inplace(scene)
+
+
 def pose(l,t):
     a=E.pose5(l,l['poses']['Lock']);b=E.pose5(l,l['poses']['Home']);return [x+(y-x)*t for x,y in zip(a,b)]
 class PhoneCanvas(QWidget):
     def __init__(self,project,profile):
-        super().__init__();self.project=copy.deepcopy(project);self.scene=native_scene(project);self.profile=profile;self.machine=PhoneState(profile.aod);self.value=0.;self.drag=None;self.anim=None;self.target=None;self.progress=0.;self.dark=False;self.chrome=True;self.full=True;self.frames=0;self.fps=0.;self.last=time.monotonic();self.cache={};self.surface=None;self.surface_key=None;self.playback_mode="State-driven";self.playback_start=time.monotonic();self.spin_epoch=self.playback_start;self.has_spin=any(spin_rpm(layer) for layer in self.scene['layers']);self.setMinimumSize(240,260);self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.PreciseTimer);self.timer.timeout.connect(self.tick);self.timer.start(round(1000/profile.fps))
+        super().__init__();self.project=copy.deepcopy(project);self.scene=native_scene(project);self.profile=profile;self.machine=PhoneState(profile.aod);self.value=0.;self.drag=None;self.anim=None;self.target=None;self.progress=0.;self.dark=False;self.chrome=True;self.full=True;self.frames=0;self.fps=0.;self.last=time.monotonic();self.cache=Surfaces(96*1024**2);self.surface={};self.surface_key=None;self.playback_mode="State-driven";self.playback_start=time.monotonic();self.spin_epoch=self.playback_start;self.has_spin=any(spin_rpm(layer) for layer in self.scene['layers']);self.setMinimumSize(240,260);self.timer=QTimer(self);self.timer.setTimerType(Qt.TimerType.PreciseTimer);self.timer.timeout.connect(self.tick);self.timer.start(round(1000/profile.fps))
+        self.textures=CanvasTextures()
+        self.motion_enabled=M.active(self.project)
+        self.last_index={}
+        self.has_loop=any(F.particle_mode(l)=='loop' for l in self.scene['layers'])
+        self.has_video=any(l.get('frames') for l in self.scene['layers'])
+        self.planes=[]
+        for groups in (E.GROUPS[:1],E.GROUPS[1:]):
+            layers=[l for l in self.scene['layers'] if l['group'] in groups]
+            ids=[l['id'] for l in layers if l.get('frames') or F.particle_mode(l)!='static']
+            self.planes.append((groups,ids,any(spin_rpm(l) for l in layers)))
+
     def set_profile(self,p):
         self.profile=p;self.machine=PhoneState(p.aod);self.value=0;self.anim=None;self.drag=None;self.surface_key=None;self.timer.setInterval(round(1000/p.fps));self.update()
     def animate(self,state):
         self.anim=(time.monotonic(),self.value,home_fraction(state));self.update()
     def set_playback_mode(self,mode):
-        self.playback_mode=mode;self.playback_start=time.monotonic();self.surface_key=None;self.update()
+        self.last_index.clear();self.playback_mode=mode;self.playback_start=time.monotonic();self.surface_key=None;self.update()
     def tick(self):
-        if (self.has_spin or self.playback_mode in ("Loop","Ping-pong") or
-                any(F.particle_mode(layer) == 'loop' for layer in self.scene['layers'])):
+        if self.machine.state=='Off' and not self.anim:return
+        if self.has_spin or self.has_loop or (
+                (self.has_video or self.motion_enabled) and self.playback_mode in ("Loop","Ping-pong")):
             self.update()
         if self.anim:
             start,a,b=self.anim;t=min(1,(time.monotonic()-start)/max(.05,float(self.project.get("duration",.55))));self.value=a+(b-a)*(1-(1-t)**3)
@@ -79,17 +90,19 @@ class PhoneCanvas(QWidget):
                         self.playback_mode, elapsed, layer.get('video_fps',12))
             spin_time = int((time.monotonic()-self.spin_epoch)*30)/30 if self.has_spin else 0
             self.motion_progress = self.value
-            if M.active(self.project) and self.playback_mode != 'State-driven':
+            if self.motion_enabled and self.playback_mode != 'State-driven':
                 steps = max(2,round(self.project['duration']*30))
                 self.motion_progress = E.playback_frame_index(steps,self.value,self.playback_mode,elapsed,30)/(steps-1)
-            key=(rw,rh,self.value,shade,tuple(indices.items()),spin_time,self.motion_progress)
-            if key!=self.surface_key:
-                self.surface = (
-                    self.render_groups(rw, rh, sw, sh, E.GROUPS[:1], indices, shade, spin_time),
-                    self.render_groups(rw, rh, sw, sh, E.GROUPS[1:], indices, shade, spin_time),
-                )
-                self.surface_key = key
-            background, above_clock = self.surface
+            # A looping texture above the clock should not redraw the background.
+            if self.surface_key is None:
+                self.surface.clear()
+                self.surface_key=True
+            for slot,(groups,ids,spins) in enumerate(self.planes):
+                key=(rw,rh,self.value,shade,tuple(indices.get(i) for i in ids),
+                     spin_time if spins else 0,self.motion_progress if self.motion_enabled else 0)
+                if slot not in self.surface or self.surface[slot][0]!=key:
+                    self.surface[slot]=(key,self.render_groups(rw,rh,sw,sh,groups,indices,shade,spin_time))
+            background,above_clock=self.surface[0][1],self.surface[1][1]
             target = QRectF(0,0,w,h)
             p.drawPixmap(target, background, QRectF(background.rect()))
             if self.chrome:
@@ -109,10 +122,10 @@ class PhoneCanvas(QWidget):
         q = QPainter(surface)
         q.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         q.scale(rw/sw, rh/sh)
-        if M.active(self.project):
+        if self.motion_enabled:
             for group in groups:
                 for _,layer in M.ordered(self.project,group,self.motion_progress):
-                    MU.draw_sprites(q,self.project,layer,'Lock','Home',self.motion_progress,rw/sw,True,True,None)
+                    MU.draw_sprites(q,self.project,layer,'Lock','Home',self.motion_progress,rw/sw,True,True,None,self.textures)
             groups = ()
         for group in groups:
             for layer in self.scene['layers']:
@@ -121,20 +134,25 @@ class PhoneCanvas(QWidget):
                 x,y,z,o,rot = spun_pose(layer,pose(layer,self.value),spin_time)
                 frames = layer.get('frames')
                 index = indices.get(layer['id'], -1)
-                cache_key = layer['id'],index
-                pixmap = self.cache.get(cache_key)
-                if pixmap is None:
-                    pixmap = QPixmap()
-                    if F.particle_mode(layer) != 'static':
-                        data = F.layer_image(layer, F.particle_frame(layer,index))
-                        angle = layer.get('particle_rotation',0)
-                        if angle:
-                            image = E.decode(data).rotate(angle,E.Image.Resampling.BICUBIC,expand=True)
-                            data = base64.b64encode(E.png(image))
-                    else:
-                        data = frames[index] if frames else layer['image']
-                    pixmap.loadFromData(base64.b64decode(data))
-                    E.cache_pixmap(self.cache,cache_key,pixmap)
+                width,height=layer['w']*z,layer['h']*z
+                radius=math.hypot(width,height)/2
+                if o<=0 or x+radius<0 or y+radius<0 or x-radius>sw or y-radius>sh:continue
+                data=frames[index] if frames else layer['image']
+                count=len(F.particle_frames(layer)) if layer.get('particles') else 1
+                t=max(0,index)/max(1,count-1)
+                peak=max(layer['poses']['Lock'][2],layer['poses']['Home'][2])
+                edge=min(4096,peak*max(layer['w']*rw/sw,layer['h']*rh/sh))
+                ahead=None
+                if frames and self.playback_mode=='Loop':ahead=(index,1)
+                elif frames and self.playback_mode!='Still':
+                    delta=index-self.last_index.get(layer['id'],index)
+                    if self.playback_mode=='Ping-pong':
+                        ahead=(index,1 if delta>=0 else -1)
+                    elif delta:
+                        ahead=(index,delta)
+                    self.last_index[layer['id']]=index
+                pixmap=self.textures.image(layer,t,1,edge,cache=self.cache,data=data,
+                    elapsed=max(0,index)/F.PARTICLE_FPS,ahead=ahead)
                 q.save()
                 q.translate(x,sh-y)
                 q.rotate(-rot)
@@ -186,4 +204,9 @@ class PhoneDialog(QDialog):
         if M.active(project) or any(l.get('frames') for l in project['layers']):
             playback=QComboBox();playback.addItems(['State-driven','Loop','Ping-pong','Still']);playback.currentTextChanged.connect(self.phone.set_playback_mode);row.addWidget(playback)
         b=QPushButton('Full screen');b.clicked.connect(lambda:self.showNormal() if self.isFullScreen() else self.showFullScreen());row.addWidget(b);layout.addWidget(self.phone,1);hint=QLabel('Свайп снизу ↑ • сверху слева ↓ уведомления • справа ↓ управление • боковая кнопка' if LANGUAGE=='ru' else 'Drag up to unlock • top-left down: notifications • top-right down: controls • side button: power');hint.setWordWrap(True);layout.addWidget(hint);note=QLabel('Native export poses • simulated iOS UI/timing • actual device FPS may vary');note.setWordWrap(True);layout.addWidget(note)
-    def done(self,result):self.phone.timer.stop();super().done(result)
+    def done(self,result):
+        self.phone.timer.stop()
+        self.phone.textures.close()
+        self.phone.surface.clear()
+        self.phone.cache.clear()
+        super().done(result)

@@ -67,8 +67,15 @@ def particle_args(layer, t, elapsed):
             round(stamp, 6), f.get('texture'), period if mode == 'loop' else 0)
 
 
-def video_image(data, edge):
+def video_image(data, edge, filters=None):
     # QImage can decode off the GUI thread. QPixmap is created on the GUI thread only.
+    if filters:
+        color,blur,glow=filters
+        source=E.decode(data)
+        im=resize(source,edge)
+        scale=max(im.size)/max(source.size)
+        im=F.color_mask(im,*color[:4],color[4]*scale,color[5])
+        return MU.qimage(F.blur_glow(im,blur*scale,glow*scale))
     image = QImage.fromData(base64.b64decode(data))
     if max(image.width(),image.height()) > edge:
         image = image.scaled(edge,edge,Qt.AspectRatioMode.KeepAspectRatio,
@@ -96,7 +103,7 @@ class CanvasTextures:
             self.pool.shutdown(wait=False, cancel_futures=True)
             self.pool = None
 
-    def prefetch(self, frames, index, stride, edge, cache):
+    def prefetch(self, frames, index, stride, edge, cache, filters=None):
         if self.pool is None:
             self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='canvas')
         for k, task in list(self.pending.items()):
@@ -104,12 +111,13 @@ class CanvasTextures:
                 self.pending.pop(k)
                 if not task.cancelled() and not task.exception():
                     cache.put(k,QPixmap.fromImage(task.result()))
-        for i in (index+stride, index+2*stride):
+        for step in range(1,5):
+            i=index+step*stride
             if 0 <= i < len(frames) and len(self.pending) < 4:
                 data = frames[i]
-                k = ('video',hash(data),edge)
+                k = ('video',hash(data),edge,filters)
                 if k not in self.pending and cache.get(k) is None:
-                    self.pending[k] = self.pool.submit(video_image,data,edge)
+                    self.pending[k] = self.pool.submit(video_image,data,edge,filters)
 
     def image(self, layer, t, duration, size, *, cache=None, data=None, elapsed=None, ahead=None):
         frames = layer.get('frames')
@@ -127,15 +135,17 @@ class CanvasTextures:
         edge = max(128, 128*math.ceil(size/128))
         if self.interactive and animated:
             edge = min(edge, self.fx_limit if glow or blur or mask or layer.get('motion') else 768)
-        if not args and not mask and color[:3]==(1,1,1) and not (glow or blur) and cache is not None:
-            frame_key = ('video',hash(data),edge)
+        filtered = mask or color[:3] != (1,1,1) or glow or blur
+        if not args and (frames or not filtered) and cache is not None:
+            filters = (color,blur,glow) if filtered else None
+            frame_key = ('video',hash(data),edge,filters)
             pix = cache.get(frame_key)
             if pix is None:
                 task = self.pending.pop(frame_key,None)
-                pix = QPixmap.fromImage(task.result() if task else video_image(data,edge))
+                pix = QPixmap.fromImage(task.result() if task else video_image(data,edge,filters))
                 cache.put(frame_key,pix)
-            if ahead:
-                self.prefetch(frames,*ahead,edge,cache)
+            if ahead and not layer.get("effect_keys") and edge<=1536:
+                self.prefetch(frames,*ahead,edge,cache,filters)
             return pix
         source = ('particle', hash(args)) if args else ('source',hash(data))
         key = (source,edge,color,blur,glow)

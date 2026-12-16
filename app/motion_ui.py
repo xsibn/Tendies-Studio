@@ -372,16 +372,21 @@ def extents(l,v):
     return ((l['w']*c+l['h']*s)*v[2]/2,(l['h']*c+l['w']*s)*v[2]/2)
 
 
-def snap_targets(w,axis,half):
-    targets = []
+def snap_axes(w,half):
+    targets=([],[])
+    selected=w.layer()
     for other in w.p['layers']:
-        if other is w.layer() or other.get('hidden') or not w.in_composition(other):
+        if other is selected or other.get('hidden') or not w.in_composition(other):
             continue
-        v = w.display_pose(other)
-        radius = extents(other,v)[axis]
-        for edge in (v[axis]-radius,v[axis],v[axis]+radius):
-            targets.extend((edge,edge-half,edge+half))
+        v=w.display_pose(other)
+        for axis,radius in enumerate(extents(other,v)):
+            for edge in (v[axis]-radius,v[axis],v[axis]+radius):
+                targets[axis].extend((edge,edge-half[axis],edge+half[axis]))
     return targets
+
+
+def snap_targets(w,axis,half):
+    return snap_axes(w,(half,half))[axis]
 
 
 def end_path(canvas,apply):

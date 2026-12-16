@@ -1,6 +1,6 @@
 from localization import LANGUAGE, tr
 import themes
-from resources_ui import preview_pixmap
+from canvas_fx import CanvasTextures, Surfaces
 from PyQt6.QtCore import Qt, QPointF, QRectF
 from PyQt6.QtGui import QPainter,QColor,QPixmap,QFont,QPen,QPolygonF
 from PyQt6.QtWidgets import *
@@ -17,10 +17,11 @@ import motion as M
 import motion_ui as MU
 
 class Dual(QWidget):
-    def __init__(self,w):super().__init__();self.w=w;self.setMinimumHeight(190);self.cache={}
+    def __init__(self,w):super().__init__();self.w=w;self.setMinimumHeight(190);self.cache=Surfaces(32*1024**2);self.textures=CanvasTextures()
     def paintEvent(self,e):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform);p.fillRect(self.rect(),themes.color('#111219'))
         pw,ph=self.w.screen_size()
+        motion_enabled=M.active(self.w.p)
         for i,state in enumerate(('Lock','Home')):
             s=min((self.width()/2-18)/pw,(self.height()-30)/ph);s=max(.01,s);x=(i+.5)*self.width()/2-pw/2*s;y=22
             p.setPen(themes.color('#b4a7d6'));p.drawText(QRectF(i*self.width()/2,0,self.width()/2,20),Qt.AlignmentFlag.AlignCenter,state)
@@ -29,13 +30,10 @@ class Dual(QWidget):
                 if group==E.CLOCK_DEPTH_GROUP and state=='Lock' and self.w.clock.isChecked():
                     p.setPen(QColor('white'));p.setFont(QFont('Sans Serif',48,QFont.Weight.Bold));p.drawText(QRectF(0,70,pw,95),Qt.AlignmentFlag.AlignCenter,'09:41')
                 for _,l in M.ordered(self.w.p,group,i):
-                    if M.active(self.w.p):
-                        MU.draw_sprites(p,self.w.p,l,'Lock','Home',i,s,True,True,i*self.w.p['duration'])
+                    if motion_enabled:
+                        MU.draw_sprites(p,self.w.p,l,'Lock','Home',i,s,True,True,i*self.w.p['duration'],self.textures)
                         continue
-                    data=F.layer_image(l,F.particle_image(l) if l.get('particles') else None);key=hash(data);pix=self.cache.get(key)
-                    if pix is None:
-                        pix=preview_pixmap(data,384);self.cache[key]=pix
-                        if len(self.cache)>96:self.cache.pop(next(iter(self.cache)))
+                    pix=self.textures.image(l,i,self.w.p['duration'],384,cache=self.cache,data=l['image'],elapsed=0)
                     a,b,z,o,rot=spun_pose(l,LG.world_pose(self.w.p,l,state,state,0),monotonic()-self.w.spin_epoch);p.save();p.translate(a,ph-b);p.rotate(-rot);p.setOpacity(o);p.drawPixmap(QRectF(-l['w']*z/2,-l['h']*z/2,l['w']*z,l['h']*z),pix,QRectF(pix.rect()));p.restore()
             if self.w.show_cutout.isChecked():
                 g=cutout_geometry(default_profile(self.w.p),pw)

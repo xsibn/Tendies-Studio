@@ -5,7 +5,7 @@ if (( EUID == 0 )); then echo 'Run as your regular user, not root.' >&2; exit 1;
 D="${XDG_DATA_HOME:-$HOME/.local/share}/tendies-studio"
 BIN="$HOME/.local/bin"
 APP="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-printf '\n  Tendies Studio 9.2.2 | Linux installer\n\n'
+printf '\n  Tendies Studio 9.2.3 | Linux installer\n\n'
 . /etc/os-release
 case " ${ID:-} ${ID_LIKE:-} " in
   *ubuntu*|*debian*) sudo apt-get update; sudo apt-get install -y python3 python3-venv ffmpeg libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libdbus-1-3 fonts-dejavu-core;;

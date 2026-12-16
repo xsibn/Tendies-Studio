@@ -25,7 +25,7 @@ if not exist "%ISCC%" (
 )
 "%ISCC%" scripts\setup.iss
 if errorlevel 1 goto fail
-echo Installer: installer\Tendies-Studio-9.2.2-Setup.exe
+echo Installer: installer\Tendies-Studio-9.2.3-Setup.exe
 pause
 exit /b 0
 :fail

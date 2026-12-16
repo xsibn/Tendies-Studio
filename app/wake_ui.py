@@ -1,5 +1,4 @@
 """Layer selection, stagger and scrubbable Sleep → Lock preview."""
-import copy
 from time import monotonic
 from PyQt6.QtCore import Qt,QTimer,QRectF,QPointF
 from PyQt6.QtGui import QPainter,QColor,QPixmap,QPen,QPainterPath
@@ -362,7 +361,8 @@ class WakeDialog(QDialog):
         self.reverse.setEnabled(on and len(ids)>1)
         valid=all(c.get('delay',0)<=60 for c in self.settings.values())
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
-        self.scene=copy.deepcopy(self.base)
+        # Only wake settings and the Sleep pose are replaced while dragging.
+        self.scene=dict(self.base,layers=[dict(l,poses=dict(l['poses'])) for l in self.base['layers']])
         end=0.
         self.rows.blockSignals(True)
         for i,layer in enumerate(self.scene['layers']):
@@ -377,7 +377,8 @@ class WakeDialog(QDialog):
                 config=layer['wake']
                 mode=next((tx(ru,en) for key,ru,en in OPTIONS if key==config['kind']),'')
                 label+=f" · {mode}  {config.get('delay',0):.2f} s"
-            self.rows.item(i).setText(label)
+            item=self.rows.item(i)
+            if item.text()!=label:item.setText(label)
             if layer.get('wake') or layer['poses']['Sleep']!=layer['poses']['Lock']:
                 end=max(end,sum(wake.timing(layer)))
         self.rows.blockSignals(False)
